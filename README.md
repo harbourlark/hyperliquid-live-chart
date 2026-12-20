@@ -12,6 +12,21 @@ No API keys, no bundler, and no hardcoded exchange URLs. The Node.js server load
 - Switch coins (`BTC`, `ETH`, `SOL`, `HYPE`, `ARB`, `DOGE`) and intervals (`1m` to `1d`) on the fly
 - Optional `--testnet` mode for Hyperliquid testnet
 
+## Install from npm
+
+Run it straight away with `npx`:
+
+```bash
+npx hyperliquid-live-chart
+```
+
+Or install it globally to get the `hyperliquid-live-chart` command:
+
+```bash
+npm install -g hyperliquid-live-chart
+hyperliquid-live-chart
+```
+
 ## Quick start
 
 Requires Node.js 20+.
