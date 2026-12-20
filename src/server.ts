@@ -68,6 +68,15 @@ export function toChartCandle(candle: Candle): ChartCandle {
   };
 }
 
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object' && err !== null && 'error' in err) {
+    const inner = (err as { error?: unknown }).error;
+    if (inner instanceof Error) return inner.message;
+  }
+  return String(err);
+}
+
 interface CliConfig {
   port: number;
   host: string;
@@ -107,6 +116,7 @@ Options:
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  if (res.headersSent || res.writableEnded) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -182,7 +192,11 @@ async function main(): Promise<void> {
         writeEvent('ready', { coin, interval, testnet: config.testnet });
 
         const wsClient = new WebsocketClient(
-          { testnet: config.testnet },
+          {
+            testnet: config.testnet,
+            connectionTimeout: 10_000,
+            pongTimeout: 5_000,
+          },
           silentLogger,
         );
 
@@ -211,9 +225,7 @@ async function main(): Promise<void> {
         });
 
         wsClient.on('exception', (err: unknown) => {
-          writeEvent('error', {
-            message: err instanceof Error ? err.message : String(err),
-          });
+          writeEvent('error', { message: formatErrorMessage(err) });
         });
 
         const keepAlive = setInterval(() => {
@@ -228,19 +240,23 @@ async function main(): Promise<void> {
         req.on('close', cleanup);
         res.on('close', cleanup);
 
-        await wsClient.subscribe([
-          { type: 'candle', coin, interval },
-          { type: 'l2Book', coin, fast: true },
-          { type: 'activeAssetCtx', coin },
-        ]);
+        try {
+          await wsClient.subscribe([
+            { type: 'candle', coin, interval },
+            { type: 'l2Book', coin, fast: true },
+            { type: 'activeAssetCtx', coin },
+          ]);
+        } catch (err) {
+          writeEvent('error', { message: formatErrorMessage(err) });
+          cleanup();
+          if (!res.writableEnded) res.end();
+        }
         return;
       }
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      sendJson(res, 500, { error: formatErrorMessage(err) });
     }
   });
 
