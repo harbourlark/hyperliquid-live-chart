@@ -46,7 +46,7 @@ This app is read-only and connects to public Hyperliquid market-data endpoints w
 
 ## Links
 
-- Hyperliquid TypeScript SDK: [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) ([docs](https://sieblyio.github.io/docs/hyperliquid/))
+- Hyperliquid TypeScript SDK: [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) ([docs](https://docs.siebly.com/hyperliquid/), [siebly.com](https://siebly.com))
 - Charting library: [TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts)
 
 ## Licence
