@@ -10,7 +10,8 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "smoke": "node examples/smoke-sse.mjs"
   },
   "keywords": [
     "hyperliquid",
