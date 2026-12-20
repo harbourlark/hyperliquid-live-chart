@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hyperliquid Live Chart</title>
+    <script src="https://unpkg.com/lightweight-charts@5.0.7/dist/lightweight-charts.standalone.production.js"></script>
+    <style>
+      :root {
+        --bg: #0b0e14;
+        --panel: #121722;
+        --border: #20283a;
+        --text: #e6ecf5;
+        --muted: #8b97ad;
+        --green: #26a69a;
+        --red: #ef5350;
+        --accent: #4c8dff;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 16px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      .title {
+        font-weight: 600;
+        font-size: 15px;
+        margin-right: 6px;
+      }
+      select, input, button {
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 13px;
+      }
+      button {
+        cursor: pointer;
+        border-color: var(--accent);
+      }
+      .stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .stats strong {
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+      }
+      .status-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--muted);
+        margin-right: 6px;
+      }
+      .status-dot.live { background: var(--green); }
+      main {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1fr 290px;
+        min-height: 0;
+      }
+      #chart-wrap {
+        position: relative;
+        min-height: 0;
+      }
+      #chart {
+        width: 100%;
+        height: 100%;
+      }
+      aside {
+        background: var(--panel);
+        border-left: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        padding: 12px;
+        overflow: hidden;
+      }
+      aside h2 {
+        margin: 0 0 10px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .book-head, .book-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr 0.7fr;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        padding: 3px 4px;
+      }
+      .book-head {
+        color: var(--muted);
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 4px;
+      }
+      .book-row .sz, .book-row .n, .book-head span:nth-child(2), .book-head span:nth-child(3) {
+        text-align: right;
+      }
+      .ask .px { color: var(--red); }
+      .bid .px { color: var(--green); }
+      .spread-bar {
+        text-align: center;
+        font-size: 12px;
+        color: var(--muted);
+        padding: 6px 0;
+        margin: 4px 0;
+        border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+        font-variant-numeric: tabular-nums;
+      }
+      @media (max-width: 900px) {
+        main { grid-template-columns: 1fr; grid-template-rows: 1fr 260px; }
+        aside { border-left: none; border-top: 1px solid var(--border); }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="title"><span id="dot" class="status-dot"></span>Hyperliquid Live</span>
+      <select id="coin-select">
+        <option value="BTC">BTC-PERP</option>
+        <option value="ETH">ETH-PERP</option>
+        <option value="SOL">SOL-PERP</option>
+        <option value="HYPE">HYPE-PERP</option>
+        <option value="ARB">ARB-PERP</option>
+        <option value="DOGE">DOGE-PERP</option>
+      </select>
+      <select id="interval-select">
+        <option value="1m">1m</option>
+        <option value="5m">5m</option>
+        <option value="15m">15m</option>
+        <option value="1h">1h</option>
+        <option value="4h">4h</option>
+        <option value="1d">1d</option>
+      </select>
+      <div class="stats">
+        <span>Mark <strong id="stat-mark">-</strong></span>
+        <span>1h Funding <strong id="stat-funding">-</strong></span>
+        <span>Open Interest <strong id="stat-oi">-</strong></span>
+        <span>24h Vol <strong id="stat-vol">-</strong></span>
+      </div>
+    </header>
+    <main>
+      <div id="chart-wrap"><div id="chart"></div></div>
+      <aside>
+        <h2>L2 Order Book</h2>
+        <div class="book-head"><span>Price</span><span>Size</span><span>Orders</span></div>
+        <div id="asks"></div>
+        <div id="spread" class="spread-bar">Spread: -</div>
+        <div id="bids"></div>
+      </aside>
+    </main>
+    <script>
+      const chartContainer = document.getElementById('chart');
+      const chart = LightweightCharts.createChart(chartContainer, {
+        layout: { background: { color: '#0b0e14' }, textColor: '#c3cddf' },
+        grid: { vertLines: { color: '#171d2b' }, horzLines: { color: '#171d2b' } },
+        timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#20283a' },
+        rightPriceScale: { borderColor: '#20283a' },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      });
+
+      const candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {
+        upColor: '#26a69a',
+        downColor: '#ef5350',
+        borderVisible: false,
+        wickUpColor: '#26a69a',
+        wickDownColor: '#ef5350',
+      });
+
+      const volumeSeries = chart.addSeries(LightweightCharts.HistogramSeries, {
+        priceFormat: { type: 'volume' },
+        priceScaleId: '',
+      });
+      volumeSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.82, bottom: 0 },
+      });
+
+      const ro = new ResizeObserver(() => {
+        chart.applyOptions({
+          width: chartContainer.clientWidth,
+          height: chartContainer.clientHeight,
+        });
+      });
+      ro.observe(chartContainer);
+
+      const coinSelect = document.getElementById('coin-select');
+      const intervalSelect = document.getElementById('interval-select');
+      const dot = document.getElementById('dot');
+      const asksEl = document.getElementById('asks');
+      const bidsEl = document.getElementById('bids');
+      const spreadEl = document.getElementById('spread');
+      const statMark = document.getElementById('stat-mark');
+      const statFunding = document.getElementById('stat-funding');
+      const statOi = document.getElementById('stat-oi');
+      const statVol = document.getElementById('stat-vol');
+
+      let eventSource = null;
+
+      function fmtCompact(val) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return '-';
+        return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(num);
+      }
+
+      function renderBook(bids, asks) {
+        const topAsks = [...asks].reverse();
+        asksEl.innerHTML = topAsks
+          .map((l) => `<div class="book-row ask"><span class="px">${l.px}</span><span class="sz">${l.sz}</span><span class="n">${l.n}</span></div>`)
+          .join('');
+        bidsEl.innerHTML = bids
+          .map((l) => `<div class="book-row bid"><span class="px">${l.px}</span><span class="sz">${l.sz}</span><span class="n">${l.n}</span></div>`)
+          .join('');
+        if (bids[0] && asks[0]) {
+          const bidPx = Number(bids[0].px);
+          const askPx = Number(asks[0].px);
+          const bps = bidPx > 0 ? (((askPx - bidPx) / bidPx) * 10000).toFixed(2) : '-';
+          spreadEl.textContent = `Spread: ${(askPx - bidPx).toPrecision(4)} (${bps} bps)`;
+        }
+      }
+
+      async function loadMarket() {
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+        dot.classList.remove('live');
+        const coin = coinSelect.value;
+        const interval = intervalSelect.value;
+
+        const res = await fetch(`/api/candles?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}&bars=240`);
+        const payload = await res.json();
+        const candles = payload.candles || [];
+
+        candleSeries.setData(candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
+        volumeSeries.setData(
+          candles.map(({ time, open, close, volume }) => ({
+            time,
+            value: volume,
+            color: close >= open ? 'rgba(38,166,154,0.35)' : 'rgba(239,83,80,0.35)',
+          })),
+        );
+        chart.timeScale().fitContent();
+
+        eventSource = new EventSource(`/api/stream?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}`);
+        eventSource.addEventListener('ready', () => dot.classList.add('live'));
+        eventSource.addEventListener('candle', (e) => {
+          const c = JSON.parse(e.data);
+          candleSeries.update({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close });
+          volumeSeries.update({
+            time: c.time,
+            value: c.volume,
+            color: c.close >= c.open ? 'rgba(38,166,154,0.35)' : 'rgba(239,83,80,0.35)',
+          });
+        });
+        eventSource.addEventListener('l2Book', (e) => {
+          const book = JSON.parse(e.data);
+          renderBook(book.bids || [], book.asks || []);
+        });
+        eventSource.addEventListener('ctx', (e) => {
+          const ctx = JSON.parse(e.data);
+          statMark.textContent = ctx.markPx ?? '-';
+          const fundingPct = Number(ctx.funding) * 100;
+          statFunding.textContent = Number.isFinite(fundingPct) ? `${fundingPct.toFixed(4)}%` : '-';
+          statOi.textContent = fmtCompact(ctx.openInterest);
+          statVol.textContent = '$' + fmtCompact(ctx.dayNtlVlm);
+        });
+      }
+
+      coinSelect.addEventListener('change', loadMarket);
+      intervalSelect.addEventListener('change', loadMarket);
+      loadMarket();
+    </script>
+  </body>
+</html>
