@@ -5,21 +5,22 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
 
-A real-time Hyperliquid perpetuals candlestick and L2 order book web app built in TypeScript with [TradingView Lightweight Charts v5](https://github.com/tradingview/lightweight-charts) and [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api).
+A real-time Hyperliquid perpetuals candlestick chart, L2 order book ladder, and market-data analytics library built in TypeScript with [TradingView Lightweight Charts v5](https://github.com/tradingview/lightweight-charts) and [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api).
 
-No API keys, no frontend bundler, and no hardcoded exchange URLs. The Node.js server loads historical OHLCV bars via `RestClient.getCandles` and streams live `candle`, `l2Book`, and `activeAssetCtx` updates over `WebsocketClient` into the browser via Server-Sent Events (SSE).
+No API keys, no frontend bundler, and no hardcoded exchange URLs. The Node.js server loads historical OHLCV bars, L2 depth, and funding contexts via `RestClient` and streams live `candle`, `l2Book`, and `activeAssetCtx` updates over `WebsocketClient` into the browser via Server-Sent Events (SSE).
 
 ## Architecture
 
 ```text
 Hyperliquid Mainnet / Testnet
-  |-- REST: RestClient.getCandles()        (@siebly/hyperliquid-api)
-  |-- WS:   WebsocketClient.subscribe()    (candle, l2Book, activeAssetCtx)
+  |-- REST: RestClient.getCandles(), getOrderBook(), getPerpAssetContexts()
+  |-- WS:   WebsocketClient.subscribe() (candle, l2Book, activeAssetCtx)
         |
         v
-Node.js HTTP + SSE Server (src/server.ts)
+Node.js HTTP + SSE Server (src/server.ts) + Analytics (src/analytics.ts)
   |-- GET /                 Single-page Lightweight Charts v5 + L2 book UI
   |-- GET /api/candles      Historical OHLCV bars formatted for Lightweight Charts
+  |-- GET /api/analytics    OHLCV summary, cumulative VWAP points, L2 imbalance, annualised funding
   |-- GET /api/stream       Server-Sent Events (ready, candle, l2Book, ctx, error)
   |-- GET /api/health       JSON health probe
         |
@@ -35,6 +36,8 @@ Browser (public/index.html, zero build step)
 - Live candlestick chart + volume histogram powered by Lightweight Charts v5
 - Real-time 10-level L2 order book ladder with top-of-book spread in bps
 - Live mark price, 1h funding rate, open interest, and 24h notional volume header
+- Pure zero-network analytics subpath (`hyperliquid-live-chart/analytics`) for L2 order book imbalance, OHLCV summaries, Lightweight Charts `LineSeries` VWAP overlays, and annualised funding rates
+- Embeddable `createLiveChartServer()` factory for custom Node.js apps
 - Switch coins (`BTC`, `ETH`, `SOL`, `HYPE`, `ARB`, `DOGE`, or any valid Hyperliquid perpetual symbol) and intervals (`1m` to `1M`) on the fly
 - Optional `--testnet` mode for Hyperliquid testnet
 - Zero API keys required and zero hardcoded exchange endpoints (transport and base URLs are managed by `@siebly/hyperliquid-api`)
@@ -49,11 +52,11 @@ Requires Node.js 20+.
 npx hyperliquid-live-chart
 ```
 
-### Install globally
+### Install globally or as a dependency
 
 ```bash
-npm install -g hyperliquid-live-chart
-hyperliquid-live-chart
+npm install hyperliquid-live-chart
+npx hyperliquid-live-chart
 ```
 
 ### Run from source
@@ -72,17 +75,39 @@ Open `http://127.0.0.1:3080` in your browser.
 
 | CLI flag | Environment variable | Default | Description |
 | --- | --- | --- | --- |
-| `--port <n>` | `PORT` | `3080` | HTTP port to bind |
-| `--host <ip>` | `HOST` | `127.0.0.1` | Interface address to bind |
+| `--port <n>` / `--port=<n>` | `PORT` | `3080` | HTTP port to bind (`0..65535`) |
+| `--host <ip>` / `--host=<ip>` | `HOST` | `127.0.0.1` | Interface address to bind |
 | `--testnet` | `HYPERLIQUID_TESTNET=true` | `false` | Connect to Hyperliquid testnet |
+| `-v`, `--version` | | | Print package version and exit |
 | `-h`, `--help` | | | Print usage help and exit |
 
 Examples:
 
 ```bash
-node dist/server.js --port 4000 --host 127.0.0.1
+node dist/server.js --port=4000 --host=127.0.0.1
 node dist/server.js --testnet
 PORT=8080 HOST=0.0.0.0 hyperliquid-live-chart
+```
+
+## Programmatic analytics (`hyperliquid-live-chart/analytics`)
+
+Import the pure zero-network analytics helpers directly to compute Lightweight Charts overlays, order book imbalance, and annualised funding rates without starting the HTTP server:
+
+```ts
+import {
+  computeOrderBookImbalance,
+  computeVwapSeries,
+  summariseCandles,
+  computeFundingAnnualised,
+} from 'hyperliquid-live-chart/analytics';
+
+const vwapPoints = computeVwapSeries(candles);
+// Pass vwapPoints directly to Lightweight Charts:
+// vwapLineSeries.setData(vwapPoints);
+
+const summary = summariseCandles(candles);
+const bookStats = computeOrderBookImbalance(bids, asks, 10);
+const funding = computeFundingAnnualised('0.0000125', '100000', '250');
 ```
 
 ## HTTP & SSE API reference
@@ -115,6 +140,23 @@ Example:
 curl -s "http://127.0.0.1:3080/api/candles?coin=ETH&interval=5m&bars=50"
 ```
 
+### `GET /api/analytics`
+
+Returns an OHLCV summary, cumulative VWAP points (`{ time, value }[]`), L2 order book spread/imbalance stats, and annualised hourly funding rate for `coin`.
+
+| Query param | Default | Allowed values |
+| --- | --- | --- |
+| `coin` | `BTC` | Any Hyperliquid perpetual symbol |
+| `interval` | `1m` | Same intervals as `/api/candles` |
+| `bars` | `200` | Integer clamped to `10..500` |
+| `levels` | `10` | L2 order book levels per side (`1..20`) |
+
+Example:
+
+```bash
+curl -s "http://127.0.0.1:3080/api/analytics?coin=BTC&interval=5m&bars=100&levels=10"
+```
+
 ### `GET /api/stream`
 
 Server-Sent Events (`text/event-stream`) endpoint that opens a dedicated `WebsocketClient` subscription for `coin` and `interval` and cleans up all sockets automatically when the client disconnects.
@@ -133,12 +175,17 @@ Example:
 curl -N "http://127.0.0.1:3080/api/stream?coin=BTC&interval=1m"
 ```
 
-## Live smoke verification
+## Testing & live smoke verification
 
-Run the included end-to-end smoke script to boot the server locally and verify `/`, `/api/health`, `/api/candles`, and live mainnet SSE events (`ready`, `l2Book`, `ctx`):
+Run the zero-network unit test suite (`node:test`):
 
 ```bash
-npm run build
+npm test
+```
+
+Run the end-to-end live mainnet smoke script to boot the server locally and verify `/`, `/api/health`, `/api/candles`, `/api/analytics`, and live SSE events (`ready`, `l2Book`, `ctx`):
+
+```bash
 npm run smoke
 ```
 
@@ -156,21 +203,27 @@ See [`SECURITY.md`](./SECURITY.md) for vulnerability reporting.
 
 ## Troubleshooting
 
-- **`EADDRINUSE` on startup**: Another process is using port 3080. Start with `--port 4000` or set `PORT=4000`.
+- **`EADDRINUSE` on startup**: Another process is using port 3080. Start with `--port=4000` or set `PORT=4000`.
 - **Blank chart behind a strict proxy/firewall**: Ensure outbound HTTPS and WSS connections are permitted from the Node.js host, and that your reverse proxy disables response buffering (`X-Accel-Buffering: no`) for `/api/stream`.
 - **No data for a symbol**: Confirm the symbol exists on the selected network (mainnet vs `--testnet`).
 
-## Related projects & Siebly SDK ecosystem
+## Siebly TypeScript SDK ecosystem
 
-- Hyperliquid TypeScript SDK: [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) ([Hyperliquid docs](https://docs.siebly.com/hyperliquid/), [siebly.io](https://siebly.io), [siebly.com](https://siebly.com))
-- Hyperliquid MCP server: [`harbourlark/hyperliquid-api-mcp`](https://github.com/harbourlark/hyperliquid-api-mcp) (10 read-only Hyperliquid tools for Claude, Cursor, and VS Code)
-- Multi-exchange MCP server: [`harbourlark/crypto-exchange-mcp-server`](https://github.com/harbourlark/crypto-exchange-mcp-server) covering all 10 active Siebly SDKs: [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api), [`binance`](https://github.com/tiagosiebler/binance), [`bybit-api`](https://github.com/tiagosiebler/bybit-api), [`okx-api`](https://github.com/tiagosiebler/okx-api), [`bitget-api`](https://github.com/tiagosiebler/bitget-api), [`kucoin-api`](https://github.com/tiagosiebler/kucoin-api), [`gateio-api`](https://github.com/tiagosiebler/gateio-api), [`coinbase-api`](https://github.com/tiagosiebler/coinbase-api), [`@siebly/kraken-api`](https://github.com/sieblyio/kraken-api), and [`@siebly/htx-api`](https://github.com/sieblyio/htx-api) ([full docs](https://docs.siebly.com/))
-- Charting library: [TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts)
+Built with [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) ([Hyperliquid docs](https://docs.siebly.com/hyperliquid/)). All 10 active Siebly crypto exchange SDKs share consistent TypeScript conventions across [siebly.io](https://siebly.io), [siebly.com](https://siebly.com), and [docs.siebly.com](https://docs.siebly.com/):
 
-## Contributing
+| Exchange | npm package | GitHub | Docs |
+| --- | --- | --- | --- |
+| Hyperliquid | `@siebly/hyperliquid-api` | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) | [docs.siebly.com/hyperliquid/](https://docs.siebly.com/hyperliquid/) |
+| Binance | `binance` | [tiagosiebler/binance](https://github.com/tiagosiebler/binance) | [docs.siebly.com](https://docs.siebly.com/) |
+| Bybit | `bybit-api` | [tiagosiebler/bybit-api](https://github.com/tiagosiebler/bybit-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| OKX | `okx-api` | [tiagosiebler/okx-api](https://github.com/tiagosiebler/okx-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Bitget | `bitget-api` | [tiagosiebler/bitget-api](https://github.com/tiagosiebler/bitget-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| KuCoin | `kucoin-api` | [tiagosiebler/kucoin-api](https://github.com/tiagosiebler/kucoin-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Gate.io | `gateio-api` | [tiagosiebler/gateio-api](https://github.com/tiagosiebler/gateio-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Coinbase | `coinbase-api` | [tiagosiebler/coinbase-api](https://github.com/tiagosiebler/coinbase-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Kraken | `@siebly/kraken-api` | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| HTX | `@siebly/htx-api` | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) | [docs.siebly.com](https://docs.siebly.com/) |
 
-Contributions are welcome. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for local setup and PR guidelines.
+## License
 
-## Licence
-
-MIT (see [`LICENSE`](./LICENSE)).
+MIT

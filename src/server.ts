@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -9,21 +10,24 @@ import {
   type Candle,
   type DefaultLogger,
   type GetCandlesRequest,
+  type GetOrderBookRequest,
+  type OrderBookResponse,
+  type PerpMetaAndAssetContexts,
   type WebsocketMessageEvent,
 } from '@siebly/hyperliquid-api';
+import {
+  computeFundingAnnualised,
+  computeOrderBookImbalance,
+  computeVwapSeries,
+  summariseCandles,
+  type ChartCandle,
+  type FundingAnalytics,
+} from './analytics.js';
 
 export type SupportedInterval = GetCandlesRequest['interval'];
+export type { ChartCandle };
 
-export interface ChartCandle {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
-
-const INTERVAL_MS: Record<SupportedInterval, number> = {
+export const INTERVAL_MS: Record<SupportedInterval, number> = {
   '1m': 60_000,
   '3m': 3 * 60_000,
   '5m': 5 * 60_000,
@@ -77,42 +81,50 @@ function formatErrorMessage(err: unknown): string {
   return String(err);
 }
 
-interface CliConfig {
+export interface CliConfig {
   port: number;
   host: string;
   testnet: boolean;
+  showHelp: boolean;
+  showVersion: boolean;
 }
 
-function parseCliArgs(argv: string[]): CliConfig {
-  let port = Number.parseInt(process.env.PORT ?? '3080', 10) || 3080;
-  let host = process.env.HOST ?? '127.0.0.1';
-  let testnet = process.env.HYPERLIQUID_TESTNET === 'true';
+export function parseCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): CliConfig {
+  const envPort = env.PORT !== undefined ? Number.parseInt(env.PORT, 10) : 3080;
+  let port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3080;
+  let host = env.HOST ?? '127.0.0.1';
+  let testnet = env.HYPERLIQUID_TESTNET === 'true';
+  let showHelp = false;
+  let showVersion = false;
+
+  const parsePort = (raw: string): number => {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+      throw new Error(`Invalid --port value: "${raw}" (expected 0..65535)`);
+    }
+    return parsed;
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--port' && argv[i + 1]) {
-      port = Number.parseInt(argv[++i], 10) || port;
-    } else if (arg === '--host' && argv[i + 1]) {
+    if (arg === '--port' && argv[i + 1] !== undefined) {
+      port = parsePort(argv[++i]);
+    } else if (arg.startsWith('--port=')) {
+      port = parsePort(arg.slice('--port='.length));
+    } else if (arg === '--host' && argv[i + 1] !== undefined) {
       host = argv[++i];
+    } else if (arg.startsWith('--host=')) {
+      host = arg.slice('--host='.length);
     } else if (arg === '--testnet') {
       testnet = true;
     } else if (arg === '--help' || arg === '-h') {
-      console.log(`Usage: hyperliquid-live-chart [options]
-
-Start a local real-time Hyperliquid candlestick and L2 order book web UI.
-No API keys required.
-
-Options:
-  --port <n>    HTTP port to listen on (default: 3080, or PORT env)
-  --host <ip>   Bind host (default: 127.0.0.1, or HOST env)
-  --testnet     Connect to Hyperliquid testnet
-  -h, --help    Show this help message
-`);
-      process.exit(0);
+      showHelp = true;
+    } else if (arg === '--version' || arg === '-v') {
+      showVersion = true;
     }
   }
 
-  return { port, host, testnet };
+  return { port, host, testnet, showHelp, showVersion };
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -125,15 +137,27 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(body);
 }
 
-async function main(): Promise<void> {
-  const config = parseCliArgs(process.argv.slice(2));
-  const restClient = new RestClient({ testnet: config.testnet });
+export interface LiveChartRestClient {
+  getCandles(params: GetCandlesRequest): Promise<Candle[]>;
+  getOrderBook(params: GetOrderBookRequest): Promise<OrderBookResponse | null>;
+  getPerpAssetContexts(params?: { dex?: string }): Promise<PerpMetaAndAssetContexts>;
+}
+
+export interface CreateServerOptions {
+  testnet?: boolean;
+  restClient?: LiveChartRestClient;
+  htmlContent?: string;
+}
+
+export async function createLiveChartServer(options: CreateServerOptions = {}): Promise<http.Server> {
+  const testnet = options.testnet ?? false;
+  const restClient: LiveChartRestClient = options.restClient ?? new RestClient({ testnet });
 
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const publicHtmlPath = path.resolve(__dirname, '../public/index.html');
-  const htmlContent = await fs.readFile(publicHtmlPath, 'utf8');
+  const htmlContent = options.htmlContent ?? (await fs.readFile(publicHtmlPath, 'utf8'));
 
-  const server = http.createServer(async (req, res) => {
+  return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
@@ -144,7 +168,7 @@ async function main(): Promise<void> {
       }
 
       if (reqUrl.pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, testnet: config.testnet });
+        sendJson(res, 200, { ok: true, testnet });
         return;
       }
 
@@ -169,7 +193,51 @@ async function main(): Promise<void> {
           .map(toChartCandle)
           .sort((a, b) => a.time - b.time);
 
-        sendJson(res, 200, { coin, interval, testnet: config.testnet, candles });
+        sendJson(res, 200, { coin, interval, testnet, candles });
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/analytics') {
+        const coin = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const rawInterval = reqUrl.searchParams.get('interval') ?? '1m';
+        const interval: SupportedInterval = isSupportedInterval(rawInterval) ? rawInterval : '1m';
+        const barsRaw = Number.parseInt(reqUrl.searchParams.get('bars') ?? '200', 10);
+        const bars = Math.min(500, Math.max(10, Number.isFinite(barsRaw) ? barsRaw : 200));
+        const depthRaw = Number.parseInt(reqUrl.searchParams.get('levels') ?? '10', 10);
+        const levels = Math.min(20, Math.max(1, Number.isFinite(depthRaw) ? depthRaw : 10));
+
+        const endTime = Date.now();
+        const startTime = endTime - bars * INTERVAL_MS[interval];
+
+        const [rawCandles, book, metaAndCtxs] = await Promise.all([
+          restClient.getCandles({ coin, interval, startTime, endTime }),
+          restClient.getOrderBook({ coin }),
+          restClient.getPerpAssetContexts(),
+        ]);
+
+        const candles = rawCandles.map(toChartCandle).sort((a, b) => a.time - b.time);
+        const summary = summariseCandles(candles);
+        const vwapPoints = computeVwapSeries(candles);
+        const [bids, asks] = book?.levels ?? [[], []];
+        const orderBook = computeOrderBookImbalance(bids, asks, levels);
+
+        const [meta, contexts] = metaAndCtxs;
+        const assetIdx = meta.universe.findIndex((u) => u.name.toUpperCase() === coin);
+        let funding: FundingAnalytics | null = null;
+        if (assetIdx >= 0 && contexts[assetIdx]) {
+          const ctx = contexts[assetIdx];
+          funding = computeFundingAnnualised(ctx.funding, ctx.markPx, ctx.openInterest);
+        }
+
+        sendJson(res, 200, {
+          coin,
+          interval,
+          testnet,
+          summary,
+          vwapPoints,
+          orderBook,
+          funding,
+        });
         return;
       }
 
@@ -189,11 +257,11 @@ async function main(): Promise<void> {
           res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
         };
 
-        writeEvent('ready', { coin, interval, testnet: config.testnet });
+        writeEvent('ready', { coin, interval, testnet });
 
         const wsClient = new WebsocketClient(
           {
-            testnet: config.testnet,
+            testnet,
             connectionTimeout: 10_000,
             pongTimeout: 5_000,
           },
@@ -259,6 +327,53 @@ async function main(): Promise<void> {
       sendJson(res, 500, { error: formatErrorMessage(err) });
     }
   });
+}
+
+async function readPackageVersion(): Promise<string> {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const pkgPath = path.resolve(__dirname, '../package.json');
+  const raw = await fs.readFile(pkgPath, 'utf8');
+  const parsed = JSON.parse(raw) as { version?: string };
+  return parsed.version ?? '0.0.0';
+}
+
+async function main(): Promise<void> {
+  let config: CliConfig;
+  try {
+    config = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(formatErrorMessage(err));
+    process.exit(2);
+  }
+
+  if (config.showVersion) {
+    console.log(await readPackageVersion());
+    process.exit(0);
+  }
+
+  if (config.showHelp) {
+    console.log(`Usage: hyperliquid-live-chart [options]
+
+Start a local real-time Hyperliquid candlestick and L2 order book web UI.
+No API keys required.
+
+Options:
+  --port <n>    HTTP port to listen on (default: 3080, or PORT env)
+  --host <ip>   Bind host (default: 127.0.0.1, or HOST env)
+  --testnet     Connect to Hyperliquid testnet
+  -v, --version Show package version and exit
+  -h, --help    Show this help message
+`);
+    process.exit(0);
+  }
+
+  const server = await createLiveChartServer({ testnet: config.testnet });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
   server.listen(config.port, config.host, () => {
     const netLabel = config.testnet ? 'testnet' : 'mainnet';
@@ -266,7 +381,19 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+function isDirectEntry(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntry()) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

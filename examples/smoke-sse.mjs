@@ -123,6 +123,21 @@ async function run() {
       `[ok] GET /api/candles -> ${candlesJson.candles.length} BTC 1m bars (latest close=${lastBar.close})`,
     );
 
+    const analyticsRes = await fetch(`${baseUrl}/api/analytics?coin=BTC&interval=1m&bars=20&levels=10`);
+    const analyticsJson = await analyticsRes.json();
+    if (
+      !analyticsRes.ok ||
+      !analyticsJson.summary ||
+      !Array.isArray(analyticsJson.vwapPoints) ||
+      analyticsJson.vwapPoints.length < 10 ||
+      analyticsJson.orderBook?.bestBid === null
+    ) {
+      throw new Error(`Unexpected /api/analytics response: ${JSON.stringify(analyticsJson).slice(0, 240)}`);
+    }
+    console.log(
+      `[ok] GET /api/analytics -> vwap=${analyticsJson.summary.vwap}, spreadBps=${analyticsJson.orderBook.spreadBps}, imbalance=${analyticsJson.orderBook.imbalanceRatio}, fundingAnnual=${analyticsJson.funding?.annualisedPct}%`,
+    );
+
     const needed = ['ready', 'l2Book', 'ctx'];
     const events = await readSseEvents(`${baseUrl}/api/stream?coin=BTC&interval=1m`, needed, 15_000);
     for (const name of needed) {
@@ -148,12 +163,13 @@ async function run() {
     });
   }
 
-  if (stderr.trim()) {
+  if (stderr.trim().length > 0) {
     console.error('[warn] server stderr:', stderr.trim());
   }
+  console.log('Smoke test passed.');
 }
 
 run().catch((err) => {
-  console.error('[fail]', err);
+  console.error('Smoke test failed:', err);
   process.exit(1);
 });

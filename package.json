@@ -1,29 +1,52 @@
 {
   "name": "hyperliquid-live-chart",
-  "version": "0.1.0",
-  "description": "Real-time Hyperliquid perpetuals candlestick and L2 order book chart in TypeScript using TradingView Lightweight Charts and @siebly/hyperliquid-api.",
+  "version": "0.2.0",
+  "description": "Real-time Hyperliquid perpetuals candlestick chart, L2 order book ladder, and VWAP/imbalance analytics in TypeScript using TradingView Lightweight Charts v5 and @siebly/hyperliquid-api.",
+  "author": "harbourlark",
   "type": "module",
   "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "bin": {
     "hyperliquid-live-chart": "./dist/server.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./analytics": {
+      "types": "./dist/analytics.d.ts",
+      "import": "./dist/analytics.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "start": "node dist/server.js",
-    "smoke": "node examples/smoke-sse.mjs"
+    "smoke": "npm run build && node examples/smoke-sse.mjs"
   },
   "keywords": [
     "hyperliquid",
+    "hyperliquid-api",
+    "hyperliquid-sdk",
+    "hyperliquid-typescript-sdk",
+    "hyperliquid-javascript-sdk",
     "lightweight-charts",
     "tradingview",
     "candlestick",
     "orderbook",
+    "vwap",
     "websocket",
     "crypto",
+    "crypto-exchange-api",
     "perpetuals",
     "typescript",
-    "nodejs"
+    "nodejs",
+    "siebly"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -37,7 +60,10 @@
   },
   "files": [
     "dist",
-    "public"
+    "public",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "repository": {
     "type": "git",
