@@ -8,7 +8,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "hyperliquid-live-chart": "./dist/server.js"
+    "hyperliquid-live-chart": "dist/server.js"
   },
   "exports": {
     ".": {
