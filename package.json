@@ -46,7 +46,8 @@
     "perpetuals",
     "typescript",
     "nodejs",
-    "siebly"
+    "siebly",
+    "crypto-exchange-api-typescript"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -63,7 +64,8 @@
     "public",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "llms.txt"
   ],
   "repository": {
     "type": "git",
