@@ -1,22 +1,55 @@
 # hyperliquid-live-chart
 
-> Real-time Hyperliquid perpetuals candlestick chart, L2 order book ladder, and VWAP/imbalance analytics in TypeScript using TradingView Lightweight Charts v5 and `@siebly/hyperliquid-api`.
+> Real-time Hyperliquid candlestick chart, L2 order book ladder, and VWAP/imbalance analytics in TypeScript using TradingView Lightweight Charts v5 and `@siebly/hyperliquid-api`. Charts perpetuals, spot pairs (PURR/USDC, HYPE/USDC, @index) and HIP-3 markets (dex:COIN).
 
 - GitHub: https://github.com/harbourlark/hyperliquid-live-chart
 - npm: `hyperliquid-live-chart` (`npx hyperliquid-live-chart`)
+- Hyperliquid SDK: https://github.com/sieblyio/hyperliquid-api
 - Hyperliquid SDK Docs: https://docs.siebly.com/hyperliquid/
 
 ## Quick Start
 
 ```bash
 npx hyperliquid-live-chart
+# then open http://127.0.0.1:3080/?coin=HYPE/USDC&interval=5m
 ```
+
+Options: `--port <n>` (or `PORT`, default 3080), `--host <ip>` (or `HOST`, default 127.0.0.1), `--testnet` (or `HYPERLIQUID_TESTNET=true`), `-v/--version`, `-h/--help`.
+
+Page URL parameters: `coin` (default BTC) and `interval` (default 1m).
+
+## Coin Names
+
+- Coin names are resolved with the SDK `nameToCoin()`: `btc` -> `BTC`, `KPEPE` -> `kPEPE`, `HYPE/USDC` -> `@107`, `XYZ:TSLA` -> `xyz:TSLA`.
+- Spot pairs other than `PURR/USDC` are named `@<index>`; the `BASE/QUOTE` pair name is accepted too.
+- HIP-3 perps use `dex:COIN`, for example `xyz:TSLA`.
+- Spot markets have no funding, oracle price or open interest (null).
+- Unknown coins and unsupported intervals return HTTP 400 with a clear error.
+
+## Intervals
+
+`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M` (case-sensitive).
+
+## HTTP and SSE API
+
+- `GET /`: chart UI
+- `GET /api/health`: `{ ok, testnet }`
+- `GET /api/candles?coin=&interval=&bars=`: `{ coin, requestedCoin, kind, interval, testnet, candles }`
+- `GET /api/analytics?coin=&interval=&bars=&levels=`: summary, VWAP points, order book imbalance, funding
+- `GET /api/stream?coin=&interval=`: SSE events `ready`, `candle`, `l2Book`, `ctx`, `reconnected`, `error`
+
+The SDK reconnects and resubscribes the upstream WebSocket automatically; the server then sends `reconnected` and the page reloads recent candles. Missed updates are not replayed.
+
+## Deployment
+
+Requires a Node.js process. Static hosting such as GitHub Pages cannot serve the `/api` endpoints. Behind nginx, disable buffering for `/api/stream`. On containers or PaaS hosts set `HOST=0.0.0.0`.
 
 ## Key Source Files
 
 - `src/server.ts`: Node.js HTTP and SSE server streaming `candle`, `l2Book`, and `activeAssetCtx` updates via `@siebly/hyperliquid-api`
 - `src/analytics.ts`: L2 order book depth, imbalance, and VWAP analytics helpers
 - `src/index.ts`: Public TypeScript library exports
+- `public/index.html`: Zero-build Lightweight Charts v5 UI
 
 ## Active Siebly TypeScript SDKs (all 10)
 
@@ -35,7 +68,7 @@ All REST and WebSocket transport, endpoint URLs, and request signing are handled
 
 ## Security
 
-Public market data requires no API keys. Whenever authenticated exchange API keys or signing wallets are used, configure strict IP whitelists and grant only the minimum permissions required for the task.
+Public market data requires no API keys. Whenever authenticated exchange API keys or signing wallets are used, start on testnet, use a dedicated API/agent wallet, configure strict IP whitelists, grant only the minimum permissions required for the task, and give no withdrawal permission.
 
 ## Documentation and Links
 

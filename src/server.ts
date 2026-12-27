@@ -13,6 +13,7 @@ import {
   type GetOrderBookRequest,
   type OrderBookResponse,
   type PerpMetaAndAssetContexts,
+  type ResolvedAsset,
   type WebsocketMessageEvent,
 } from '@siebly/hyperliquid-api';
 import {
@@ -56,9 +57,99 @@ export function isSupportedInterval(value: string): value is SupportedInterval {
   return Object.prototype.hasOwnProperty.call(INTERVAL_MS, value);
 }
 
+/**
+ * Clean a requested coin name. Keeps the characters Hyperliquid coin names use:
+ * "/" in spot pairs such as PURR/USDC, "@" in spot index names such as @107,
+ * ":" in HIP-3 names such as xyz:TSLA and "#" in outcome names.
+ * Plain lower-case input is upper-cased (btc -> BTC); mixed-case names such as
+ * kPEPE and HIP-3 dex prefixes are kept as typed. Use resolveCoin() to map the
+ * result to the canonical name Hyperliquid expects.
+ */
 export function normaliseCoin(raw: string | null | undefined, fallback = 'BTC'): string {
-  const cleaned = (raw ?? fallback).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-  return cleaned.length > 0 ? cleaned : fallback;
+  const cleaned = (raw ?? fallback).trim().replace(/[^A-Za-z0-9_:@#/.-]/g, '');
+  if (cleaned.length === 0) return fallback;
+  return cleaned === cleaned.toLowerCase() ? cleaned.toUpperCase() : cleaned;
+}
+
+export type CoinKind = ResolvedAsset['kind'];
+
+export interface ResolvedCoin {
+  /** Canonical name used on the wire, for example kPEPE, @107 or xyz:TSLA. */
+  coin: string;
+  kind: CoinKind | null;
+}
+
+/** Thrown when a requested coin is not a known Hyperliquid market. */
+export class UnknownCoinError extends Error {
+  constructor(readonly requested: string) {
+    super(
+      `Unknown Hyperliquid coin "${requested}". Use a perpetual ticker such as BTC or kPEPE, a spot pair such as PURR/USDC or HYPE/USDC, a spot index such as @107, or a HIP-3 coin such as xyz:TSLA.`,
+    );
+    this.name = 'UnknownCoinError';
+  }
+}
+
+/** Thrown when an interval is not one of the supported candle intervals. */
+export class InvalidIntervalError extends Error {
+  constructor(readonly requested: string) {
+    super(
+      `Unsupported interval "${requested}". Supported intervals: ${Object.keys(INTERVAL_MS).join(', ')}.`,
+    );
+    this.name = 'InvalidIntervalError';
+  }
+}
+
+type CoinResolver = Pick<RestClient, 'nameToCoin'> & Partial<Pick<RestClient, 'resolveAsset'>>;
+
+function isCoinResolver(client: LiveChartRestClient): client is LiveChartRestClient & CoinResolver {
+  return 'nameToCoin' in client && typeof client.nameToCoin === 'function';
+}
+
+/**
+ * Map a requested coin to its canonical Hyperliquid name through the SDK
+ * nameToCoin(), so KPEPE -> kPEPE, XYZ:TSLA -> xyz:TSLA and HYPE/USDC -> @107.
+ * Throws UnknownCoinError for unknown names. If the client cannot resolve names
+ * (for example a stub) or metadata cannot be loaded, the requested name is kept.
+ */
+export async function resolveCoin(client: LiveChartRestClient, requested: string): Promise<ResolvedCoin> {
+  if (!isCoinResolver(client)) return { coin: requested, kind: null };
+  let coin: string;
+  try {
+    coin = await client.nameToCoin(requested);
+  } catch (err) {
+    if (err instanceof RangeError) throw new UnknownCoinError(requested);
+    return { coin: requested, kind: null };
+  }
+  let kind: CoinKind | null = null;
+  if (typeof client.resolveAsset === 'function') {
+    try {
+      kind = (await client.resolveAsset(coin)).kind;
+    } catch {
+      kind = null;
+    }
+  }
+  if (kind === null) {
+    if (coin.startsWith('@') || coin.includes('/')) kind = 'spot';
+    else if (coin.includes(':')) kind = 'hip3';
+    else if (coin.startsWith('#')) kind = 'outcome';
+    else kind = 'perp';
+  }
+  return { coin, kind };
+}
+
+function parseInterval(raw: string | null): SupportedInterval {
+  const value = raw ?? '1m';
+  if (!isSupportedInterval(value)) throw new InvalidIntervalError(value);
+  return value;
+}
+
+/** Sort candles by time and drop duplicate open times, keeping the latest copy. */
+export function dedupeCandles(candles: readonly ChartCandle[]): ChartCandle[] {
+  const byTime = new Map<number, ChartCandle>();
+  for (const candle of candles) {
+    if (Number.isFinite(candle.time)) byTime.set(candle.time, candle);
+  }
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
 export function toChartCandle(candle: Candle): ChartCandle {
@@ -141,6 +232,26 @@ export interface LiveChartRestClient {
   getCandles(params: GetCandlesRequest): Promise<Candle[]>;
   getOrderBook(params: GetOrderBookRequest): Promise<OrderBookResponse | null>;
   getPerpAssetContexts(params?: { dex?: string }): Promise<PerpMetaAndAssetContexts>;
+  /** Optional: canonical coin lookup. Provided by the SDK RestClient. */
+  nameToCoin?(name: string): Promise<string>;
+  /** Optional: asset kind lookup (perp, spot, hip3, outcome). Provided by the SDK RestClient. */
+  resolveAsset?(identifier: string): Promise<ResolvedAsset>;
+}
+
+/**
+ * Funding analytics for a perp. HIP-3 coins (dex:COIN) read contexts from their
+ * own HIP-3 DEX; other perps use the default DEX.
+ */
+async function loadPerpFunding(
+  restClient: LiveChartRestClient,
+  coin: string,
+  kind: CoinKind | null,
+): Promise<FundingAnalytics | null> {
+  const dex = kind === 'hip3' && coin.includes(':') ? coin.slice(0, coin.indexOf(':')) : undefined;
+  const [meta, contexts] = await restClient.getPerpAssetContexts(dex ? { dex } : undefined);
+  const assetIdx = meta.universe.findIndex((u) => u.name === coin || u.name.toUpperCase() === coin.toUpperCase());
+  const ctx = assetIdx >= 0 ? contexts[assetIdx] : undefined;
+  return ctx ? computeFundingAnnualised(ctx.funding, ctx.markPx, ctx.openInterest) : null;
 }
 
 export interface CreateServerOptions {
@@ -173,11 +284,11 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
       }
 
       if (reqUrl.pathname === '/api/candles') {
-        const coin = normaliseCoin(reqUrl.searchParams.get('coin'));
-        const rawInterval = reqUrl.searchParams.get('interval') ?? '1m';
-        const interval: SupportedInterval = isSupportedInterval(rawInterval) ? rawInterval : '1m';
+        const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const interval = parseInterval(reqUrl.searchParams.get('interval'));
         const barsRaw = Number.parseInt(reqUrl.searchParams.get('bars') ?? '200', 10);
         const bars = Math.min(500, Math.max(10, Number.isFinite(barsRaw) ? barsRaw : 200));
+        const { coin, kind } = await resolveCoin(restClient, requested);
 
         const endTime = Date.now();
         const startTime = endTime - bars * INTERVAL_MS[interval];
@@ -189,48 +300,43 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           endTime,
         });
 
-        const candles = rawCandles
-          .map(toChartCandle)
-          .sort((a, b) => a.time - b.time);
+        const candles = dedupeCandles(rawCandles.map(toChartCandle));
 
-        sendJson(res, 200, { coin, interval, testnet, candles });
+        sendJson(res, 200, { coin, requestedCoin: requested, kind, interval, testnet, candles });
         return;
       }
 
       if (reqUrl.pathname === '/api/analytics') {
-        const coin = normaliseCoin(reqUrl.searchParams.get('coin'));
-        const rawInterval = reqUrl.searchParams.get('interval') ?? '1m';
-        const interval: SupportedInterval = isSupportedInterval(rawInterval) ? rawInterval : '1m';
+        const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const interval = parseInterval(reqUrl.searchParams.get('interval'));
         const barsRaw = Number.parseInt(reqUrl.searchParams.get('bars') ?? '200', 10);
         const bars = Math.min(500, Math.max(10, Number.isFinite(barsRaw) ? barsRaw : 200));
+        const { coin, kind } = await resolveCoin(restClient, requested);
         const depthRaw = Number.parseInt(reqUrl.searchParams.get('levels') ?? '10', 10);
         const levels = Math.min(20, Math.max(1, Number.isFinite(depthRaw) ? depthRaw : 10));
 
         const endTime = Date.now();
         const startTime = endTime - bars * INTERVAL_MS[interval];
 
-        const [rawCandles, book, metaAndCtxs] = await Promise.all([
+        const [rawCandles, book] = await Promise.all([
           restClient.getCandles({ coin, interval, startTime, endTime }),
           restClient.getOrderBook({ coin }),
-          restClient.getPerpAssetContexts(),
         ]);
 
-        const candles = rawCandles.map(toChartCandle).sort((a, b) => a.time - b.time);
+        const candles = dedupeCandles(rawCandles.map(toChartCandle));
         const summary = summariseCandles(candles);
         const vwapPoints = computeVwapSeries(candles);
         const [bids, asks] = book?.levels ?? [[], []];
         const orderBook = computeOrderBookImbalance(bids, asks, levels);
 
-        const [meta, contexts] = metaAndCtxs;
-        const assetIdx = meta.universe.findIndex((u) => u.name.toUpperCase() === coin);
-        let funding: FundingAnalytics | null = null;
-        if (assetIdx >= 0 && contexts[assetIdx]) {
-          const ctx = contexts[assetIdx];
-          funding = computeFundingAnnualised(ctx.funding, ctx.markPx, ctx.openInterest);
-        }
+        const funding = kind === 'spot' || kind === 'outcome'
+          ? null
+          : await loadPerpFunding(restClient, coin, kind);
 
         sendJson(res, 200, {
           coin,
+          requestedCoin: requested,
+          kind,
           interval,
           testnet,
           summary,
@@ -242,11 +348,13 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
       }
 
       if (reqUrl.pathname === '/api/stream') {
-        const coin = normaliseCoin(reqUrl.searchParams.get('coin'));
-        const rawInterval = reqUrl.searchParams.get('interval') ?? '1m';
-        const interval: SupportedInterval = isSupportedInterval(rawInterval) ? rawInterval : '1m';
+        const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const interval = parseInterval(reqUrl.searchParams.get('interval'));
+        // Resolve before sending SSE headers so unknown coins get a JSON 400 response.
+        const { coin, kind } = await resolveCoin(restClient, requested);
 
         res.writeHead(200, {
+          'X-Accel-Buffering': 'no',
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive',
@@ -257,7 +365,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
         };
 
-        writeEvent('ready', { coin, interval, testnet });
+        writeEvent('ready', { coin, requestedCoin: requested, kind, interval, testnet });
 
         const wsClient = new WebsocketClient(
           {
@@ -289,7 +397,23 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
               openInterest: ctx.openInterest,
               dayNtlVlm: ctx.dayNtlVlm,
             });
+          } else if (event.channel === 'activeSpotAssetCtx') {
+            // Spot markets have no funding, oracle price or open interest.
+            const { ctx } = event.data;
+            writeEvent('ctx', {
+              coin: event.data.coin,
+              markPx: ctx.markPx,
+              oraclePx: null,
+              funding: null,
+              openInterest: null,
+              dayNtlVlm: ctx.dayNtlVlm,
+            });
           }
+        });
+
+        wsClient.on('reconnected', () => {
+          // The SDK restores cached subscriptions; tell the browser so it can reload history.
+          writeEvent('reconnected', { coin, interval });
         });
 
         wsClient.on('exception', (err: unknown) => {
@@ -324,7 +448,11 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, { error: formatErrorMessage(err) });
+      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError) {
+        sendJson(res, 400, { error: err.message });
+        return;
+      }
+      sendJson(res, 502, { error: formatErrorMessage(err) });
     }
   });
 }

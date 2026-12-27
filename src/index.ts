@@ -1,13 +1,19 @@
 export {
   INTERVAL_MS,
+  InvalidIntervalError,
+  UnknownCoinError,
   createLiveChartServer,
+  dedupeCandles,
   isSupportedInterval,
   normaliseCoin,
   parseCliArgs,
+  resolveCoin,
   toChartCandle,
   type CliConfig,
+  type CoinKind,
   type CreateServerOptions,
   type LiveChartRestClient,
+  type ResolvedCoin,
   type SupportedInterval,
 } from './server.js';
 

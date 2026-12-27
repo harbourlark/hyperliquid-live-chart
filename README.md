@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
 
-A real-time Hyperliquid perpetuals candlestick chart, L2 order book ladder, and market-data analytics library built in TypeScript with [TradingView Lightweight Charts v5](https://github.com/tradingview/lightweight-charts) and [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api).
+A real-time Hyperliquid candlestick chart, L2 order book ladder, and market-data analytics library built in TypeScript with [TradingView Lightweight Charts v5](https://github.com/tradingview/lightweight-charts) and [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api). It charts perpetual markets, spot pairs such as `PURR/USDC` and `HYPE/USDC`, and HIP-3 markets such as `xyz:TSLA`.
 
 No API keys, no frontend bundler, and no hardcoded exchange URLs. The Node.js server loads historical OHLCV bars, L2 depth, and funding contexts via `RestClient` and streams live `candle`, `l2Book`, and `activeAssetCtx` updates over `WebsocketClient` into the browser via Server-Sent Events (SSE).
 
@@ -13,7 +13,7 @@ No API keys, no frontend bundler, and no hardcoded exchange URLs. The Node.js se
 
 ```text
 Hyperliquid Mainnet / Testnet
-  |-- REST: RestClient.getCandles(), getOrderBook(), getPerpAssetContexts()
+  |-- REST: RestClient.getCandles(), getOrderBook(), getPerpAssetContexts(), nameToCoin()
   |-- WS:   WebsocketClient.subscribe() (candle, l2Book, activeAssetCtx)
         |
         v
@@ -21,7 +21,7 @@ Node.js HTTP + SSE Server (src/server.ts) + Analytics (src/analytics.ts)
   |-- GET /                 Single-page Lightweight Charts v5 + L2 book UI
   |-- GET /api/candles      Historical OHLCV bars formatted for Lightweight Charts
   |-- GET /api/analytics    OHLCV summary, cumulative VWAP points, L2 imbalance, annualised funding
-  |-- GET /api/stream       Server-Sent Events (ready, candle, l2Book, ctx, error)
+  |-- GET /api/stream       Server-Sent Events (ready, candle, l2Book, ctx, reconnected, error)
   |-- GET /api/health       JSON health probe
         |
         v
@@ -36,9 +36,11 @@ Browser (public/index.html, zero build step)
 - Live candlestick chart + volume histogram powered by Lightweight Charts v5
 - Real-time 10-level L2 order book ladder with top-of-book spread in bps
 - Live mark price, 1h funding rate, open interest, and 24h notional volume header
+- Perpetual, spot (`PURR/USDC`, `HYPE/USDC`, `@107`) and HIP-3 (`xyz:TSLA`) markets, with coin names resolved through the SDK `nameToCoin()`
+- Page links such as `/?coin=HYPE/USDC&interval=5m` open a specific market and interval
 - Pure zero-network analytics subpath (`hyperliquid-live-chart/analytics`) for L2 order book imbalance, OHLCV summaries, Lightweight Charts `LineSeries` VWAP overlays, and annualised funding rates
 - Embeddable `createLiveChartServer()` factory for custom Node.js apps
-- Switch coins (`BTC`, `ETH`, `SOL`, `HYPE`, `ARB`, `DOGE`, or any valid Hyperliquid perpetual symbol) and intervals (`1m` to `1M`) on the fly
+- All 14 Hyperliquid candle intervals, from `1m` to `1M`
 - Optional `--testnet` mode for Hyperliquid testnet
 - Zero API keys required and zero hardcoded exchange endpoints (transport and base URLs are managed by `@siebly/hyperliquid-api`)
 
@@ -69,7 +71,14 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:3080` in your browser.
+Open `http://127.0.0.1:3080` in your browser. Pick a market from the list, or type any coin name into the "Other coin" box and press **Load**. Change the interval with the interval list. The address bar updates to `/?coin=...&interval=...`, so you can bookmark or share a specific chart.
+
+Examples:
+
+- `http://127.0.0.1:3080/?coin=ETH&interval=15m`
+- `http://127.0.0.1:3080/?coin=kPEPE&interval=1h`
+- `http://127.0.0.1:3080/?coin=HYPE/USDC&interval=5m`
+- `http://127.0.0.1:3080/?coin=xyz:TSLA&interval=4h`
 
 ## Configuration
 
@@ -81,6 +90,8 @@ Open `http://127.0.0.1:3080` in your browser.
 | `-v`, `--version` | | | Print package version and exit |
 | `-h`, `--help` | | | Print usage help and exit |
 
+Invalid `--port` values exit with code 2. An invalid `PORT` environment value falls back to `3080`. CLI flags take precedence over environment variables.
+
 Examples:
 
 ```bash
@@ -89,7 +100,56 @@ node dist/server.js --testnet
 PORT=8080 HOST=0.0.0.0 hyperliquid-live-chart
 ```
 
-## Programmatic analytics (`hyperliquid-live-chart/analytics`)
+### Page URL parameters
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `coin` | `BTC` | Market to open, using any coin name from the notes below (for example `ETH`, `kPEPE`, `PURR/USDC`, `xyz:TSLA`) |
+| `interval` | `1m` | Candle interval; ignored if it is not one of the supported intervals |
+
+## Coin names
+
+Every `coin` value is cleaned and then resolved to the canonical Hyperliquid name with the SDK `nameToCoin()`. Responses include the canonical `coin`, the cleaned `requestedCoin`, and the market `kind` (`perp`, `spot`, `hip3` or `outcome`).
+
+| Market | Accepted names | Canonical name |
+| --- | --- | --- |
+| Perpetuals | `BTC`, `btc`, `ETH` | `BTC`, `ETH` |
+| Perpetuals with a lower-case prefix | `kPEPE`, `KPEPE`, `kpepe` | `kPEPE` |
+| Spot, canonical pair | `PURR/USDC`, `purr/usdc` | `PURR/USDC` |
+| Spot, other pairs | `HYPE/USDC`, `@107` | `@107` |
+| HIP-3 perps | `xyz:TSLA`, `XYZ:TSLA`, `xyz:GOLD` | `xyz:TSLA`, `xyz:GOLD` |
+
+- Most spot pairs are named `@<index>` on Hyperliquid, where the index is the pair's position in the spot metadata. `PURR/USDC` is the exception and keeps its pair name. Passing the `BASE/QUOTE` pair name also works, because `nameToCoin()` maps it to the `@index` name.
+- HIP-3 names use the form `dex:COIN`, where `dex` is the HIP-3 perp DEX (for example `xyz`). Funding for HIP-3 coins is read from that DEX.
+- Spot markets have no funding rate, oracle price or open interest, so those fields are `null` and the UI shows `-`.
+- Unknown coins return HTTP 400 with a message that lists the accepted formats, instead of an empty chart.
+
+## Supported intervals
+
+`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`.
+
+Intervals are case-sensitive (`1M` is one month, `1m` is one minute). An unsupported interval returns HTTP 400. Hyperliquid keeps roughly the latest 5000 candles per market and interval, so requests for many bars of a short interval only return what is available.
+
+## Live updates and reconnects
+
+- Each browser tab that opens `/api/stream` gets its own `WebsocketClient` connection to Hyperliquid, subscribed to `candle`, `l2Book` (fast updates) and `activeAssetCtx` for the requested market. The connection is closed when the tab disconnects.
+- The server sends an SSE comment (`: ping`) every 20 seconds to keep idle connections open through proxies.
+- If the upstream WebSocket drops, `@siebly/hyperliquid-api` reconnects and restores the cached subscriptions automatically. After a reconnect the server sends a `reconnected` event, and the page reloads recent candles from `/api/candles` to fill any gap. Updates missed while disconnected are not replayed.
+- If the SSE connection between the browser and the server drops, the browser's `EventSource` reconnects automatically and opens a fresh upstream subscription.
+- Candle updates older than the latest bar on the chart are ignored, and duplicate candle open times are merged, so Lightweight Charts always receives strictly ascending times.
+
+## Programmatic usage
+
+```ts
+import { createLiveChartServer } from 'hyperliquid-live-chart';
+
+const server = await createLiveChartServer({ testnet: false });
+server.listen(3080, '127.0.0.1');
+```
+
+`createLiveChartServer()` accepts `testnet`, an optional `restClient` (useful for tests) and optional `htmlContent` to serve a custom page. `resolveCoin()`, `normaliseCoin()`, `dedupeCandles()`, `isSupportedInterval()`, `parseCliArgs()` and `toChartCandle()` are exported from the package root.
+
+### Programmatic analytics (`hyperliquid-live-chart/analytics`)
 
 Import the pure zero-network analytics helpers directly to compute Lightweight Charts overlays, order book imbalance, and annualised funding rates without starting the HTTP server:
 
@@ -114,7 +174,7 @@ const funding = computeFundingAnnualised('0.0000125', '100000', '250');
 
 ### `GET /`
 
-Serves the single-page Lightweight Charts v5 + 10-level L2 order book UI (`public/index.html`).
+Serves the single-page Lightweight Charts v5 + 10-level L2 order book UI (`public/index.html`). Accepts the `coin` and `interval` page URL parameters described above.
 
 ### `GET /api/health`
 
@@ -130,50 +190,117 @@ Returns historical OHLCV candles sorted ascending by Unix timestamp (seconds), r
 
 | Query param | Default | Allowed values |
 | --- | --- | --- |
-| `coin` | `BTC` | Any Hyperliquid perpetual symbol (e.g. `BTC`, `ETH`, `SOL`, `HYPE`) |
+| `coin` | `BTC` | Any Hyperliquid perpetual, spot or HIP-3 coin name (see [Coin names](#coin-names)) |
 | `interval` | `1m` | `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M` |
 | `bars` | `200` | Integer clamped to `10..500` |
 
-Example:
+Example (spot pair, captured from public mainnet data on 27 Dec 2026):
 
 ```bash
-curl -s "http://127.0.0.1:3080/api/candles?coin=ETH&interval=5m&bars=50"
+curl -s "http://127.0.0.1:3080/api/candles?coin=HYPE/USDC&interval=5m&bars=10"
+```
+
+```json
+{ "coin": "@107", "requestedCoin": "HYPE/USDC", "kind": "spot", "interval": "5m", "testnet": false, "candles": [{ "time": 1798386300, "open": 69.514, "high": 69.522, "low": 69.444, "close": 69.464, "volume": 775.62 }] }
+```
+
+Unknown coin (HTTP 400):
+
+```json
+{ "error": "Unknown Hyperliquid coin \"BTCC\". Use a perpetual ticker such as BTC or kPEPE, a spot pair such as PURR/USDC or HYPE/USDC, a spot index such as @107, or a HIP-3 coin such as xyz:TSLA." }
 ```
 
 ### `GET /api/analytics`
 
-Returns an OHLCV summary, cumulative VWAP points (`{ time, value }[]`), L2 order book spread/imbalance stats, and annualised hourly funding rate for `coin`.
+Returns an OHLCV summary, cumulative VWAP points (`{ time, value }[]`), L2 order book spread/imbalance stats, and annualised hourly funding rate for `coin`. `funding` is `null` for spot markets.
 
 | Query param | Default | Allowed values |
 | --- | --- | --- |
-| `coin` | `BTC` | Any Hyperliquid perpetual symbol |
+| `coin` | `BTC` | Any Hyperliquid perpetual, spot or HIP-3 coin name |
 | `interval` | `1m` | Same intervals as `/api/candles` |
 | `bars` | `200` | Integer clamped to `10..500` |
 | `levels` | `10` | L2 order book levels per side (`1..20`) |
 
-Example:
+Example (HIP-3 market, `vwapPoints` omitted, captured from public mainnet data on 27 Dec 2026):
 
 ```bash
-curl -s "http://127.0.0.1:3080/api/analytics?coin=BTC&interval=5m&bars=100&levels=10"
+curl -s "http://127.0.0.1:3080/api/analytics?coin=xyz:TSLA&interval=15m&bars=20&levels=10"
 ```
+
+```json
+{
+  "coin": "xyz:TSLA",
+  "requestedCoin": "xyz:TSLA",
+  "kind": "hip3",
+  "interval": "15m",
+  "testnet": false,
+  "summary": { "count": 20, "firstTime": 1798371000, "lastTime": 1798388100, "open": 391.55, "high": 392.9, "low": 391.5, "close": 392.7, "changeAbs": 1.15, "changePct": 0.2937, "totalVolume": 862.192, "vwap": 392.483869, "averageRangePct": 0.0551 },
+  "orderBook": { "bestBid": 392.69, "bestAsk": 392.71, "midPrice": 392.7, "spreadAbs": 0.02, "spreadBps": 0.5093, "bidVolume": 84.726, "askVolume": 142.397, "bidNotional": 33263.59, "askNotional": 55930.36, "imbalanceRatio": -0.25392, "levelsUsed": 10 },
+  "funding": { "hourlyRate": 0.00000625, "hourlyPct": 0.000625, "dailyPct": 0.015, "annualisedPct": 5.48, "direction": "longs-pay", "openInterestNotional": 55708155.28 }
+}
+```
+
+Output fields:
+
+| Field | Meaning |
+| --- | --- |
+| `summary.changeAbs`, `summary.changePct` | Change from the first open to the last close in the window |
+| `summary.vwap` | Volume-weighted average of typical price `(high + low + close) / 3` |
+| `summary.averageRangePct` | Average candle range `(high - low) / open` as a percentage |
+| `orderBook.spreadBps` | Best ask minus best bid, in basis points of the best bid |
+| `orderBook.imbalanceRatio` | `(bidVolume - askVolume) / (bidVolume + askVolume)` over the requested levels, from -1 to 1 |
+| `funding.hourlyRate` | Hourly funding rate as a decimal; `dailyPct` and `annualisedPct` scale it by 24 and 24 x 365 |
+| `funding.direction` | `longs-pay`, `shorts-pay` or `neutral` |
+| `funding.openInterestNotional` | Open interest multiplied by mark price |
 
 ### `GET /api/stream`
 
-Server-Sent Events (`text/event-stream`) endpoint that opens a dedicated `WebsocketClient` subscription for `coin` and `interval` and cleans up all sockets automatically when the client disconnects.
+Server-Sent Events (`text/event-stream`) endpoint that opens a dedicated `WebsocketClient` subscription for `coin` and `interval` and cleans up all sockets automatically when the client disconnects. Unknown coins and unsupported intervals return a JSON HTTP 400 response before the stream starts.
+
+| Query param | Default | Allowed values |
+| --- | --- | --- |
+| `coin` | `BTC` | Any Hyperliquid perpetual, spot or HIP-3 coin name |
+| `interval` | `1m` | Same intervals as `/api/candles` |
 
 | Event name | Payload fields |
 | --- | --- |
-| `ready` | `{ coin, interval, testnet }` |
+| `ready` | `{ coin, requestedCoin, kind, interval, testnet }` |
 | `candle` | `{ time, open, high, low, close, volume }` |
 | `l2Book` | `{ coin, time, bids: [{ px, sz, n }], asks: [{ px, sz, n }] }` (top 10 levels each side) |
-| `ctx` | `{ coin, markPx, oraclePx, funding, openInterest, dayNtlVlm }` |
+| `ctx` | `{ coin, markPx, oraclePx, funding, openInterest, dayNtlVlm }` (`oraclePx`, `funding` and `openInterest` are `null` for spot) |
+| `reconnected` | `{ coin, interval }`, sent after the upstream WebSocket reconnects and resubscribes |
 | `error` | `{ message }` |
 
-Example:
+Example (spot stream, captured from public mainnet data on 27 Dec 2026):
 
 ```bash
-curl -N "http://127.0.0.1:3080/api/stream?coin=BTC&interval=1m"
+curl -N "http://127.0.0.1:3080/api/stream?coin=PURR/USDC&interval=1m"
 ```
+
+```text
+event: ready
+data: {"coin":"PURR/USDC","requestedCoin":"PURR/USDC","kind":"spot","interval":"1m","testnet":false}
+
+event: ctx
+data: {"coin":"PURR/USDC","markPx":"0.075208","oraclePx":null,"funding":null,"openInterest":null,"dayNtlVlm":"253660.1389810001"}
+```
+
+### Errors
+
+| Status | When |
+| --- | --- |
+| 400 | Unknown coin or unsupported interval |
+| 404 | Unknown path |
+| 502 | Hyperliquid REST request failed |
+
+## Deployment
+
+The app needs a Node.js process, because the server proxies Hyperliquid REST and WebSocket data to the browser. Static hosting such as GitHub Pages cannot run it on its own, since `public/index.html` calls `/api/candles` and `/api/stream` on the same origin.
+
+- **Server or VM**: run `HOST=0.0.0.0 PORT=3080 npx hyperliquid-live-chart` under a process manager such as systemd, and keep the port behind a reverse proxy if it is public.
+- **Reverse proxy (nginx)**: disable response buffering for `/api/stream` (`proxy_buffering off;` or rely on the `X-Accel-Buffering: no` header the server sends) and allow long-lived HTTP connections.
+- **Containers and PaaS hosts**: set `HOST=0.0.0.0` and use the `PORT` value provided by the platform.
+- Each open chart holds one upstream WebSocket connection, so size the host for the number of concurrent viewers.
 
 ## Testing & live smoke verification
 
@@ -195,9 +322,11 @@ This application is strictly read-only and connects to public Hyperliquid market
 
 If you fork or extend this project to submit signed orders:
 
-- Use a dedicated Hyperliquid API (agent) wallet with zero withdrawal permissions and only the minimum privileges needed for trading.
+- Start on testnet (`--testnet`) before pointing anything at mainnet.
+- Use a dedicated Hyperliquid API (agent) wallet with no withdrawal permission and only the minimum permissions needed for trading.
 - Keep private keys and API credentials out of source control and browser code (sign only on the server).
 - When integrating centralised exchange API keys alongside Hyperliquid, always enforce strict IP whitelists and minimum-privilege permissions on every key.
+- The default bind address is `127.0.0.1`. Only bind to `0.0.0.0` behind a reverse proxy or firewall you control.
 
 See [`SECURITY.md`](./SECURITY.md) for vulnerability reporting.
 
@@ -205,7 +334,19 @@ See [`SECURITY.md`](./SECURITY.md) for vulnerability reporting.
 
 - **`EADDRINUSE` on startup**: Another process is using port 3080. Start with `--port=4000` or set `PORT=4000`.
 - **Blank chart behind a strict proxy/firewall**: Ensure outbound HTTPS and WSS connections are permitted from the Node.js host, and that your reverse proxy disables response buffering (`X-Accel-Buffering: no`) for `/api/stream`.
-- **No data for a symbol**: Confirm the symbol exists on the selected network (mainnet vs `--testnet`).
+- **`Unknown Hyperliquid coin`**: Check the spelling in [Coin names](#coin-names). Spot pairs other than `PURR/USDC` can be requested by pair name (`HYPE/USDC`) or `@index` (`@107`), and HIP-3 coins need the DEX prefix (`xyz:TSLA`). Also confirm the market exists on the selected network (mainnet vs `--testnet`).
+- **`Unsupported interval`**: Use one of the intervals listed in [Supported intervals](#supported-intervals), with the correct case (`1m` vs `1M`).
+- **Funding, open interest or oracle price show `-`**: Expected for spot markets, which do not have these fields.
+- **Status dot is grey**: The live stream is connecting or reconnecting. It turns green when the server sends `ready`.
+- **Chart stops updating after the laptop sleeps**: The browser reconnects the stream when the network returns; reload the page if it does not.
+
+### FAQ
+
+- **Does it need API keys?** No. It only reads public market data.
+- **Can I chart spot markets?** Yes. Use `PURR/USDC`, a pair name such as `HYPE/USDC`, or an `@index` name such as `@107`.
+- **Can I chart HIP-3 markets?** Yes. Use the `dex:COIN` form, for example `xyz:TSLA` or `xyz:GOLD`.
+- **Can I host it on GitHub Pages?** Not by itself, because the page needs the Node.js server. See [Deployment](#deployment).
+- **Can I embed the server in my own app?** Yes. Use `createLiveChartServer()` and call `listen()` on the returned `http.Server`.
 
 ## Siebly TypeScript SDK ecosystem
 

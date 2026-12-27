@@ -73,6 +73,16 @@
         margin-right: 6px;
       }
       .status-dot.live { background: var(--green); }
+      #coin-form { display: flex; gap: 6px; }
+      .market-label { font-size: 12px; color: var(--muted); }
+      .error-banner {
+        font-size: 12px;
+        color: #ffb4b1;
+        background: rgba(239, 83, 80, 0.12);
+        border: 1px solid rgba(239, 83, 80, 0.4);
+        border-radius: 6px;
+        padding: 4px 8px;
+      }
       main {
         flex: 1;
         display: grid;
@@ -139,22 +149,42 @@
   <body>
     <header>
       <span class="title"><span id="dot" class="status-dot"></span>Hyperliquid Live</span>
-      <select id="coin-select">
+      <select id="coin-select" aria-label="Market">
         <option value="BTC">BTC-PERP</option>
         <option value="ETH">ETH-PERP</option>
         <option value="SOL">SOL-PERP</option>
         <option value="HYPE">HYPE-PERP</option>
+        <option value="kPEPE">kPEPE-PERP</option>
         <option value="ARB">ARB-PERP</option>
         <option value="DOGE">DOGE-PERP</option>
+        <option value="PURR/USDC">PURR/USDC (spot)</option>
+        <option value="HYPE/USDC">HYPE/USDC (spot)</option>
+        <option value="xyz:TSLA">xyz:TSLA (HIP-3)</option>
+        <option value="xyz:GOLD">xyz:GOLD (HIP-3)</option>
       </select>
-      <select id="interval-select">
+      <form id="coin-form">
+        <input id="coin-input" list="coin-options" placeholder="Other coin, e.g. xyz:NVDA" aria-label="Other coin" size="20" autocomplete="off" />
+        <datalist id="coin-options"></datalist>
+        <button type="submit">Load</button>
+      </form>
+      <select id="interval-select" aria-label="Interval">
         <option value="1m">1m</option>
+        <option value="3m">3m</option>
         <option value="5m">5m</option>
         <option value="15m">15m</option>
+        <option value="30m">30m</option>
         <option value="1h">1h</option>
+        <option value="2h">2h</option>
         <option value="4h">4h</option>
+        <option value="8h">8h</option>
+        <option value="12h">12h</option>
         <option value="1d">1d</option>
+        <option value="3d">3d</option>
+        <option value="1w">1w</option>
+        <option value="1M">1M</option>
       </select>
+      <span id="market-label" class="market-label"></span>
+      <span id="error-banner" class="error-banner" role="alert" hidden></span>
       <div class="stats">
         <span>Mark <strong id="stat-mark">-</strong></span>
         <span>1h Funding <strong id="stat-funding">-</strong></span>
@@ -218,8 +248,42 @@
       const statVol = document.getElementById('stat-vol');
 
       let eventSource = null;
+      let currentCoin = 'BTC';
+      let currentInterval = '1m';
+      let loadSeq = 0;
+      let lastBarTime = 0;
+
+      const params = new URLSearchParams(location.search);
+      const initialCoin = (params.get('coin') || 'BTC').trim();
+      const initialInterval = params.get('interval') || '1m';
+
+      function selectCoin(coin) {
+        const wanted = coin.toUpperCase();
+        let match = [...coinSelect.options].find((o) => o.value.toUpperCase() === wanted);
+        if (!match) {
+          match = document.createElement('option');
+          match.value = coin;
+          match.textContent = coin;
+          coinSelect.appendChild(match);
+        }
+        coinSelect.value = match.value;
+      }
+
+      selectCoin(initialCoin);
+      if ([...intervalSelect.options].some((o) => o.value === initialInterval)) {
+        intervalSelect.value = initialInterval;
+      }
+      currentCoin = coinSelect.value;
+      currentInterval = intervalSelect.value;
+
+      function showError(message) {
+        const banner = document.getElementById('error-banner');
+        banner.textContent = message || '';
+        banner.hidden = !message;
+      }
 
       function fmtCompact(val) {
+        if (val === null || val === undefined) return '-';
         const num = Number(val);
         if (!Number.isFinite(num)) return '-';
         return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(num);
@@ -238,36 +302,64 @@
           const askPx = Number(asks[0].px);
           const bps = bidPx > 0 ? (((askPx - bidPx) / bidPx) * 10000).toFixed(2) : '-';
           spreadEl.textContent = `Spread: ${(askPx - bidPx).toPrecision(4)} (${bps} bps)`;
+        } else {
+          spreadEl.textContent = 'Spread: -';
         }
       }
 
-      async function loadMarket() {
-        if (eventSource) {
-          eventSource.close();
-          eventSource = null;
-        }
-        dot.classList.remove('live');
-        const coin = coinSelect.value;
-        const interval = intervalSelect.value;
-
-        const res = await fetch(`/api/candles?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}&bars=240`);
-        const payload = await res.json();
-        const candles = payload.candles || [];
-
-        candleSeries.setData(candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
+      function setCandles(candles) {
+        // Lightweight Charts requires strictly ascending, unique times.
+        const byTime = new Map();
+        for (const c of candles) byTime.set(c.time, c);
+        const sorted = [...byTime.values()].sort((a, b) => a.time - b.time);
+        candleSeries.setData(sorted.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
         volumeSeries.setData(
-          candles.map(({ time, open, close, volume }) => ({
+          sorted.map(({ time, open, close, volume }) => ({
             time,
             value: volume,
             color: close >= open ? 'rgba(38,166,154,0.35)' : 'rgba(239,83,80,0.35)',
           })),
         );
+        lastBarTime = sorted.length ? sorted[sorted.length - 1].time : 0;
         chart.timeScale().fitContent();
+      }
 
-        eventSource = new EventSource(`/api/stream?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}`);
-        eventSource.addEventListener('ready', () => dot.classList.add('live'));
-        eventSource.addEventListener('candle', (e) => {
+      async function fetchHistory(coin, interval) {
+        const res = await fetch(`/api/candles?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}&bars=240`);
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+        return payload;
+      }
+
+      function updateUrl(coin, interval) {
+        const next = new URL(location.href);
+        next.searchParams.set('coin', coin);
+        next.searchParams.set('interval', interval);
+        history.replaceState(null, '', next);
+      }
+
+      function openStream(coin, interval, seq) {
+        const source = new EventSource(`/api/stream?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}`);
+        eventSource = source;
+        source.addEventListener('ready', () => {
+          if (seq === loadSeq) dot.classList.add('live');
+        });
+        source.addEventListener('reconnected', async () => {
+          // Upstream WebSocket reconnected and resubscribed; reload history to fill any gap.
+          if (seq !== loadSeq) return;
+          try {
+            const payload = await fetchHistory(coin, interval);
+            if (seq === loadSeq) setCandles(payload.candles || []);
+          } catch {
+            // Keep the current chart; live updates continue.
+          }
+        });
+        source.addEventListener('candle', (e) => {
+          if (seq !== loadSeq) return;
           const c = JSON.parse(e.data);
+          // Ignore bars older than the latest one; series.update() rejects them.
+          if (c.time < lastBarTime) return;
+          lastBarTime = c.time;
           candleSeries.update({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close });
           volumeSeries.update({
             time: c.time,
@@ -275,23 +367,78 @@
             color: c.close >= c.open ? 'rgba(38,166,154,0.35)' : 'rgba(239,83,80,0.35)',
           });
         });
-        eventSource.addEventListener('l2Book', (e) => {
+        source.addEventListener('l2Book', (e) => {
+          if (seq !== loadSeq) return;
           const book = JSON.parse(e.data);
           renderBook(book.bids || [], book.asks || []);
         });
-        eventSource.addEventListener('ctx', (e) => {
+        source.addEventListener('ctx', (e) => {
+          if (seq !== loadSeq) return;
           const ctx = JSON.parse(e.data);
           statMark.textContent = ctx.markPx ?? '-';
-          const fundingPct = Number(ctx.funding) * 100;
+          const fundingPct = ctx.funding === null || ctx.funding === undefined ? NaN : Number(ctx.funding) * 100;
           statFunding.textContent = Number.isFinite(fundingPct) ? `${fundingPct.toFixed(4)}%` : '-';
           statOi.textContent = fmtCompact(ctx.openInterest);
           statVol.textContent = '$' + fmtCompact(ctx.dayNtlVlm);
         });
+        source.addEventListener('error', (e) => {
+          if (seq !== loadSeq) return;
+          dot.classList.remove('live');
+          if (e.data) {
+            try {
+              showError(JSON.parse(e.data).message);
+            } catch {
+              // Ignore malformed error payloads.
+            }
+          }
+          // Without data, the browser reconnects the EventSource automatically.
+        });
       }
 
-      coinSelect.addEventListener('change', loadMarket);
-      intervalSelect.addEventListener('change', loadMarket);
-      loadMarket();
+      async function loadMarket(coin, interval) {
+        const seq = ++loadSeq;
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+        dot.classList.remove('live');
+        showError('');
+        currentCoin = coin;
+        currentInterval = interval;
+
+        let payload;
+        try {
+          payload = await fetchHistory(coin, interval);
+        } catch (err) {
+          if (seq !== loadSeq) return;
+          showError(err.message);
+          setCandles([]);
+          renderBook([], []);
+          return;
+        }
+        if (seq !== loadSeq) return;
+
+        const resolved = payload.coin || coin;
+        document.getElementById('market-label').textContent =
+          payload.kind ? `${resolved} (${payload.kind})` : resolved;
+        setCandles(payload.candles || []);
+        renderBook([], []);
+        updateUrl(coin, interval);
+        openStream(coin, interval, seq);
+      }
+
+      coinSelect.addEventListener('change', () => loadMarket(coinSelect.value, intervalSelect.value));
+      intervalSelect.addEventListener('change', () => loadMarket(currentCoin, intervalSelect.value));
+      document.getElementById('coin-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = document.getElementById('coin-input');
+        const coin = input.value.trim();
+        if (!coin) return;
+        selectCoin(coin);
+        input.value = '';
+        loadMarket(coinSelect.value, intervalSelect.value);
+      });
+      loadMarket(currentCoin, currentInterval);
     </script>
   </body>
 </html>

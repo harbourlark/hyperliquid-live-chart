@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Coin names are resolved through the SDK `nameToCoin()`, so lower-case tickers, `kPEPE`, spot pairs (`PURR/USDC`, `HYPE/USDC`, `@107`) and HIP-3 coins (`xyz:TSLA`) load candles, order books and live streams. Responses add `requestedCoin` and `kind`.
+- Unknown coins and unsupported intervals return HTTP 400 with a clear message instead of HTTP 500 with SDK-internal text or a silent fallback to `1m`.
+- Spot `activeSpotAssetCtx` updates are forwarded as `ctx` events; HIP-3 funding analytics read the HIP-3 DEX.
+- Upstream WebSocket reconnects emit a `reconnected` SSE event and the page reloads recent candles; stale candle updates are ignored and duplicate candle times merged.
+- UI: coin input for any market, spot and HIP-3 entries, all 14 intervals, `?coin=&interval=` page links, and an error banner.
+- README and llms.txt: quick start links, configuration and URL parameters, coin name notes, supported intervals, live updates and reconnects, deployment notes, troubleshooting and FAQ.
+
 ## 0.2.0
 
 - Added pure, zero-network analytics module (`src/analytics.ts`, exported from root and `hyperliquid-live-chart/analytics` subpath): `computeOrderBookImbalance`, `summariseCandles`, `computeVwapSeries` (Lightweight Charts `LineSeries` format), and `computeFundingAnnualised`.
