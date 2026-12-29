@@ -19,6 +19,10 @@
       "types": "./dist/analytics.d.ts",
       "import": "./dist/analytics.js"
     },
+    "./indicators": {
+      "types": "./dist/indicators.d.ts",
+      "import": "./dist/indicators.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

@@ -14,6 +14,7 @@ import {
   type OrderBookResponse,
   type PerpMetaAndAssetContexts,
   type ResolvedAsset,
+  type Trade,
   type WebsocketMessageEvent,
 } from '@siebly/hyperliquid-api';
 import {
@@ -24,6 +25,33 @@ import {
   type ChartCandle,
   type FundingAnalytics,
 } from './analytics.js';
+
+import {
+  candlesToCsv,
+  computeChartIndicators,
+  mergeChartTrades,
+  summariseChartTrades,
+  toChartTrade,
+  tradesToCsv,
+} from './indicators.js';
+
+class InvalidQueryError extends Error {}
+
+function parseFormat(raw: string | null): 'json' | 'csv' {
+  if (raw === null || raw === 'json') return 'json';
+  if (raw === 'csv') return 'csv';
+  throw new InvalidQueryError('format must be json or csv.');
+}
+
+function sendCsv(res: http.ServerResponse, coin: string, name: string, body: string): void {
+  const filename = ('hyperliquid-' + coin + '-' + name + '.csv').replace(/[^A-Za-z0-9_.-]/g, '_');
+  res.writeHead(200, {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="' + filename + '"',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
 
 export type SupportedInterval = GetCandlesRequest['interval'];
 export type { ChartCandle };
@@ -232,6 +260,8 @@ export interface LiveChartRestClient {
   getCandles(params: GetCandlesRequest): Promise<Candle[]>;
   getOrderBook(params: GetOrderBookRequest): Promise<OrderBookResponse | null>;
   getPerpAssetContexts(params?: { dex?: string }): Promise<PerpMetaAndAssetContexts>;
+  /** Optional: recent public trades. Provided by the SDK RestClient. */
+  getRecentTrades?(params: { coin: string }): Promise<Trade[]>;
   /** Optional: canonical coin lookup. Provided by the SDK RestClient. */
   nameToCoin?(name: string): Promise<string>;
   /** Optional: asset kind lookup (perp, spot, hip3, outcome). Provided by the SDK RestClient. */
@@ -278,12 +308,25 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
         return;
       }
 
+      if (reqUrl.pathname === '/assets/analytics.js' || reqUrl.pathname === '/assets/indicators.js') {
+        const asset = reqUrl.pathname === '/assets/analytics.js' ? 'analytics.js' : 'indicators.js';
+        const body = await fs.readFile(path.resolve(__dirname, asset), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(body);
+        return;
+      }
+
       if (reqUrl.pathname === '/api/health') {
         sendJson(res, 200, { ok: true, testnet });
         return;
       }
 
       if (reqUrl.pathname === '/api/candles') {
+        const format = parseFormat(reqUrl.searchParams.get('format'));
         const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
         const interval = parseInterval(reqUrl.searchParams.get('interval'));
         const barsRaw = Number.parseInt(reqUrl.searchParams.get('bars') ?? '200', 10);
@@ -302,7 +345,57 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
         const candles = dedupeCandles(rawCandles.map(toChartCandle));
 
+        if (format === 'csv') {
+          sendCsv(res, coin, interval + '-candles', candlesToCsv(candles, coin, interval));
+          return;
+        }
         sendJson(res, 200, { coin, requestedCoin: requested, kind, interval, testnet, candles });
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/indicators') {
+        const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const interval = parseInterval(reqUrl.searchParams.get('interval'));
+        const barsRaw = Number.parseInt(reqUrl.searchParams.get('bars') ?? '200', 10);
+        const bars = Math.min(500, Math.max(10, Number.isFinite(barsRaw) ? barsRaw : 200));
+        const { coin, kind } = await resolveCoin(restClient, requested);
+        const endTime = Date.now();
+        const raw = await restClient.getCandles({ coin, interval, startTime: endTime - bars * INTERVAL_MS[interval], endTime });
+        const indicators = computeChartIndicators(dedupeCandles(raw.map(toChartCandle)));
+        sendJson(res, 200, { coin, requestedCoin: requested, kind, interval, testnet, indicators });
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/trades') {
+        const format = parseFormat(reqUrl.searchParams.get('format'));
+        const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const limitRaw = reqUrl.searchParams.get('limit') ?? '100';
+        const limit = Number(limitRaw);
+        if (!/^\d+$/.test(limitRaw) || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+          throw new InvalidQueryError('limit must be an integer between 1 and 500.');
+        }
+        const minRaw = reqUrl.searchParams.get('minValue') ?? '0';
+        const minValue = Number(minRaw);
+        if (!minRaw.trim() || !Number.isFinite(minValue) || minValue < 0) {
+          throw new InvalidQueryError('minValue must be a finite number greater than or equal to 0.');
+        }
+        const { coin, kind } = await resolveCoin(restClient, requested);
+        if (!restClient.getRecentTrades) {
+          sendJson(res, 501, { error: 'The configured REST client does not implement getRecentTrades().' });
+          return;
+        }
+        const raw = await restClient.getRecentTrades({ coin });
+        const trades = mergeChartTrades([], raw.filter((t) => t.coin === coin).map(toChartTrade))
+          .filter((t) => t.value >= minValue)
+          .slice(0, limit);
+        if (format === 'csv') {
+          sendCsv(res, coin, 'trades', tradesToCsv(trades));
+          return;
+        }
+        sendJson(res, 200, {
+          coin, requestedCoin: requested, kind, testnet,
+          trades, summary: summariseChartTrades(trades),
+        });
         return;
       }
 
@@ -348,6 +441,11 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
       }
 
       if (reqUrl.pathname === '/api/stream') {
+        const tradesParam = reqUrl.searchParams.get('trades');
+        if (tradesParam !== null && tradesParam !== '0' && tradesParam !== '1') {
+          throw new InvalidQueryError('trades must be 0 or 1.');
+        }
+        const includeTrades = tradesParam === '1';
         const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
         const interval = parseInterval(reqUrl.searchParams.get('interval'));
         // Resolve before sending SSE headers so unknown coins get a JSON 400 response.
@@ -379,6 +477,9 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
         wsClient.on('message', (event: WebsocketMessageEvent) => {
           if (event.channel === 'candle') {
             writeEvent('candle', toChartCandle(event.data));
+          } else if (event.channel === 'trades' && includeTrades) {
+            const trades = mergeChartTrades([], event.data.filter((t) => t.coin === coin).map(toChartTrade));
+            if (trades.length > 0) writeEvent('trades', { coin, trades });
           } else if (event.channel === 'l2Book') {
             const [bids, asks] = event.data.levels;
             writeEvent('l2Book', {
@@ -437,6 +538,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
             { type: 'candle', coin, interval },
             { type: 'l2Book', coin, fast: true },
             { type: 'activeAssetCtx', coin },
+            ...(includeTrades ? [{ type: 'trades' as const, coin }] : []),
           ]);
         } catch (err) {
           writeEvent('error', { message: formatErrorMessage(err) });
@@ -448,7 +550,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError) {
+      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError) {
         sendJson(res, 400, { error: err.message });
         return;
       }

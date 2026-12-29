@@ -16,7 +16,7 @@ npx hyperliquid-live-chart
 
 Options: `--port <n>` (or `PORT`, default 3080), `--host <ip>` (or `HOST`, default 127.0.0.1), `--testnet` (or `HYPERLIQUID_TESTNET=true`), `-v/--version`, `-h/--help`.
 
-Page URL parameters: `coin` (default BTC) and `interval` (default 1m).
+Page URL parameters: `coin` (default BTC), `interval` (default 1m) and `indicators` (comma-separated `ema`, `bollinger`, `vwap`, `rsi`; default none).
 
 ## Coin Names
 
@@ -34,9 +34,11 @@ Page URL parameters: `coin` (default BTC) and `interval` (default 1m).
 
 - `GET /`: chart UI
 - `GET /api/health`: `{ ok, testnet }`
-- `GET /api/candles?coin=&interval=&bars=`: `{ coin, requestedCoin, kind, interval, testnet, candles }`
+- `GET /api/candles?coin=&interval=&bars=&format=`: `{ coin, requestedCoin, kind, interval, testnet, candles }`; `format=csv` downloads candles and indicators
+- `GET /api/indicators?coin=&interval=&bars=`: EMA 20 and 50, Bollinger Bands 20, Wilder's RSI 14 and VWAP
+- `GET /api/trades?coin=&limit=&minValue=&format=`: recent public trades and buy/sell value summary; `format=csv` downloads CSV
 - `GET /api/analytics?coin=&interval=&bars=&levels=`: summary, VWAP points, order book imbalance, funding
-- `GET /api/stream?coin=&interval=`: SSE events `ready`, `candle`, `l2Book`, `ctx`, `reconnected`, `error`
+- `GET /api/stream?coin=&interval=&trades=`: SSE events `ready`, `candle`, `l2Book`, `ctx`, `reconnected`, `error`; add `trades=1` for `trades` events
 
 The SDK reconnects and resubscribes the upstream WebSocket automatically; the server then sends `reconnected` and the page reloads recent candles. Missed updates are not replayed.
 
@@ -48,6 +50,7 @@ Requires a Node.js process. Static hosting such as GitHub Pages cannot serve the
 
 - `src/server.ts`: Node.js HTTP and SSE server streaming `candle`, `l2Book`, and `activeAssetCtx` updates via `@siebly/hyperliquid-api`
 - `src/analytics.ts`: L2 order book depth, imbalance, and VWAP analytics helpers
+- `src/indicators.ts`: technical indicators, public trade aggregation and CSV export (`hyperliquid-live-chart/indicators`)
 - `src/index.ts`: Public TypeScript library exports
 - `public/index.html`: Zero-build Lightweight Charts v5 UI
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added live public trades to the chart UI, with value filtering, buy/sell summaries and duplicate removal after reconnects.
+- Added optional EMA, Bollinger Bands, VWAP and RSI indicators, shareable through the `indicators` page URL parameter.
+- Added `/api/indicators`, `/api/trades`, optional `trades=1` SSE events, and CSV exports through the UI and HTTP API.
+- Exported indicator, trade and CSV helpers from the package root and `hyperliquid-live-chart/indicators`.
+
 - Coin names are resolved through the SDK `nameToCoin()`, so lower-case tickers, `kPEPE`, spot pairs (`PURR/USDC`, `HYPE/USDC`, `@107`) and HIP-3 coins (`xyz:TSLA`) load candles, order books and live streams. Responses add `requestedCoin` and `kind`.
 - Unknown coins and unsupported intervals return HTTP 400 with a clear message instead of HTTP 500 with SDK-internal text or a silent fallback to `1m`.
 - Spot `activeSpotAssetCtx` updates are forwarded as `ctx` events; HIP-3 funding analytics read the HIP-3 DEX.

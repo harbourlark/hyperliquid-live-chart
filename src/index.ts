@@ -31,3 +31,17 @@ export {
   type OrderBookLevelInput,
   type VwapPoint,
 } from './analytics.js';
+
+export {
+  candlesToCsv,
+  computeChartIndicators,
+  computeEmaSeries,
+  mergeChartTrades,
+  summariseChartTrades,
+  toChartTrade,
+  tradesToCsv,
+  type ChartIndicators,
+  type ChartTrade,
+  type IndicatorPoint,
+  type TradeSummary,
+} from './indicators.js';

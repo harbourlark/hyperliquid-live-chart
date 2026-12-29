@@ -35,6 +35,9 @@ Browser (public/index.html, zero build step)
 
 - Live candlestick chart + volume histogram powered by Lightweight Charts v5
 - Real-time 10-level L2 order book ladder with top-of-book spread in bps
+- Live public trades with a minimum-value filter and buy/sell value totals
+- Optional EMA 20 and 50, Bollinger Bands, VWAP and RSI 14 indicators that update with live candles
+- CSV downloads for candles with indicators and for the filtered trade list
 - Live mark price, 1h funding rate, open interest, and 24h notional volume header
 - Perpetual, spot (`PURR/USDC`, `HYPE/USDC`, `@107`) and HIP-3 (`xyz:TSLA`) markets, with coin names resolved through the SDK `nameToCoin()`
 - Page links such as `/?coin=HYPE/USDC&interval=5m` open a specific market and interval
@@ -106,6 +109,33 @@ PORT=8080 HOST=0.0.0.0 hyperliquid-live-chart
 | --- | --- | --- |
 | `coin` | `BTC` | Market to open, using any coin name from the notes below (for example `ETH`, `kPEPE`, `PURR/USDC`, `xyz:TSLA`) |
 | `interval` | `1m` | Candle interval; ignored if it is not one of the supported intervals |
+| `indicators` | none | Comma-separated indicators to enable: `ema`, `bollinger`, `vwap`, `rsi` |
+
+## Indicators, live trades and CSV export
+
+Use the checkboxes above the chart to enable indicators. The page URL records the selection, so `/?coin=ETH&interval=15m&indicators=ema,bollinger,rsi` opens the same view.
+
+- EMA 20 and EMA 50 use closing prices. Each starts with a simple average of its first 20 or 50 closes.
+- Bollinger Bands show a 20-period simple moving average and bands two population standard deviations above and below it.
+- VWAP accumulates from the first candle loaded on the page.
+- RSI 14 uses Wilder's smoothing and appears in a separate pane below the price chart.
+
+Indicators start once enough candles are available. The RSI pane returns 50 for completely flat prices.
+
+The **Trades** tab combines recent trades from REST with the WebSocket `trades` stream and retains the latest 500 trades. Green prices are taker buys and red prices are taker sells. Enter a minimum value to filter by price multiplied by size. Values are in the market's quote asset, such as USDC. The summary covers only the retained trades that pass the filter, not the whole day. After a reconnect, the page reloads recent trades and removes duplicates using the coin, timestamp and trade ID.
+
+**Candles CSV** downloads the candles currently loaded on the page together with all indicator values. **Trades CSV** downloads the retained trades that match the current filter. Both use UTC timestamps.
+
+The same calculations are available without starting a server:
+
+```ts
+import { computeChartIndicators, candlesToCsv } from 'hyperliquid-live-chart/indicators';
+
+const indicators = computeChartIndicators(candles);
+const csv = candlesToCsv(candles, 'BTC', '15m');
+```
+
+See the [Hyperliquid SDK documentation](https://docs.siebly.com/hyperliquid/) for the underlying `getRecentTrades()`, `getCandles()` and WebSocket APIs.
 
 ## Coin names
 
@@ -193,6 +223,7 @@ Returns historical OHLCV candles sorted ascending by Unix timestamp (seconds), r
 | `coin` | `BTC` | Any Hyperliquid perpetual, spot or HIP-3 coin name (see [Coin names](#coin-names)) |
 | `interval` | `1m` | `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M` |
 | `bars` | `200` | Integer clamped to `10..500` |
+| `format` | `json` | `json` or `csv`; CSV includes indicator columns |
 
 Example (spot pair, captured from public mainnet data on 27 Dec 2026):
 
@@ -208,6 +239,32 @@ Unknown coin (HTTP 400):
 
 ```json
 { "error": "Unknown Hyperliquid coin \"BTCC\". Use a perpetual ticker such as BTC or kPEPE, a spot pair such as PURR/USDC or HYPE/USDC, a spot index such as @107, or a HIP-3 coin such as xyz:TSLA." }
+```
+
+### `GET /api/indicators`
+
+Accepts the same `coin`, `interval` and `bars` parameters as `/api/candles`. Returns the market metadata and an `indicators` object containing `ema20`, `ema50`, `bollinger` (`upper`, `middle`, `lower`), `rsi14` and `vwap`. Each series is an array of `{ time, value }` points.
+
+```bash
+curl -s "http://127.0.0.1:3080/api/indicators?coin=BTC&interval=15m&bars=200"
+curl -s "http://127.0.0.1:3080/api/candles?coin=BTC&interval=15m&bars=200&format=csv" -o btc-candles.csv
+```
+
+### `GET /api/trades`
+
+Returns recent public trades from the SDK's `getRecentTrades()`, newest first.
+
+| Query param | Default | Allowed values |
+| --- | --- | --- |
+| `coin` | `BTC` | Any supported coin name |
+| `limit` | `100` | Integer from `1` to `500` |
+| `minValue` | `0` | Minimum trade value (price multiplied by size) in the quote asset |
+| `format` | `json` | `json` or `csv` |
+
+The filter applies to the latest 500 returned trades, then `limit` is applied. JSON contains market metadata, `trades` and `summary`. Each trade has `coin`, `hash`, `px`, `sz`, `tid`, `time` (milliseconds), `side` (`buy` or `sell`) and `value`. The summary contains counts and totals for the returned trades. If an embedded server uses a custom REST client without `getRecentTrades()`, this endpoint returns HTTP 501; the browser can still display WebSocket trades.
+
+```bash
+curl -s "http://127.0.0.1:3080/api/trades?coin=HYPE/USDC&limit=50&minValue=1000"
 ```
 
 ### `GET /api/analytics`
@@ -261,6 +318,7 @@ Server-Sent Events (`text/event-stream`) endpoint that opens a dedicated `Websoc
 | --- | --- | --- |
 | `coin` | `BTC` | Any Hyperliquid perpetual, spot or HIP-3 coin name |
 | `interval` | `1m` | Same intervals as `/api/candles` |
+| `trades` | `0` | `1` to include public trades, or `0` to omit them |
 
 | Event name | Payload fields |
 | --- | --- |
@@ -268,6 +326,7 @@ Server-Sent Events (`text/event-stream`) endpoint that opens a dedicated `Websoc
 | `candle` | `{ time, open, high, low, close, volume }` |
 | `l2Book` | `{ coin, time, bids: [{ px, sz, n }], asks: [{ px, sz, n }] }` (top 10 levels each side) |
 | `ctx` | `{ coin, markPx, oraclePx, funding, openInterest, dayNtlVlm }` (`oraclePx`, `funding` and `openInterest` are `null` for spot) |
+| `trades` | `{ coin, trades }`, only with `trades=1`; trade fields match `/api/trades` |
 | `reconnected` | `{ coin, interval }`, sent after the upstream WebSocket reconnects and resubscribes |
 | `error` | `{ message }` |
 
@@ -289,8 +348,9 @@ data: {"coin":"PURR/USDC","markPx":"0.075208","oraclePx":null,"funding":null,"op
 
 | Status | When |
 | --- | --- |
-| 400 | Unknown coin or unsupported interval |
+| 400 | Unknown coin, unsupported interval or invalid query parameter |
 | 404 | Unknown path |
+| 501 | Custom REST client does not implement `getRecentTrades()` |
 | 502 | Hyperliquid REST request failed |
 
 ## Deployment

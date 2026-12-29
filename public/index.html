@@ -140,9 +140,40 @@
         border-bottom: 1px solid var(--border);
         font-variant-numeric: tabular-nums;
       }
+      .chart-tools {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        padding: 8px 16px;
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .chart-tools label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+      .chart-tools input { accent-color: var(--accent); }
+      .chart-tools .exports { display: flex; gap: 6px; margin-left: auto; }
+      .chart-tools button, .side-tabs button, #trades-panel button {
+        padding: 4px 8px;
+        font-size: 12px;
+        border-color: var(--border);
+      }
+      button:disabled { opacity: 0.45; cursor: default; }
+      .side-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+      .side-tabs button { flex: 1; }
+      .side-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); background: #1c2940; }
+      aside { overflow-y: auto; }
+      [hidden] { display: none !important; }
+      #trades-panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+      #trade-min { width: 110px; }
+      #trade-summary, #trade-status { font-size: 12px; color: var(--muted); margin: 0 0 8px; line-height: 1.5; }
+      .trade-buy { color: var(--green); }
+      .trade-sell { color: var(--red); }
       @media (max-width: 900px) {
         main { grid-template-columns: 1fr; grid-template-rows: 1fr 260px; }
         aside { border-left: none; border-top: 1px solid var(--border); }
+        .chart-tools { gap: 5px 10px; padding: 6px 12px; }
+        .chart-tools .exports { margin-left: 0; }
       }
     </style>
   </head>
@@ -192,17 +223,47 @@
         <span>24h Vol <strong id="stat-vol">-</strong></span>
       </div>
     </header>
+    <div class="chart-tools" aria-label="Chart indicators and exports">
+      <span>Indicators</span>
+      <label style="color:#f6c453"><input type="checkbox" data-indicator="ema" /> EMA 20 / 50</label>
+      <label style="color:#b49aff"><input type="checkbox" data-indicator="bollinger" /> Bollinger Bands 20</label>
+      <label style="color:#4c8dff"><input type="checkbox" data-indicator="vwap" /> VWAP</label>
+      <label style="color:#e39bd2"><input type="checkbox" data-indicator="rsi" /> RSI 14</label>
+      <span id="indicator-values" class="market-label"></span>
+      <div class="exports">
+        <button id="export-candles" type="button" disabled>Candles CSV</button>
+        <button id="export-trades" type="button" disabled>Trades CSV</button>
+      </div>
+    </div>
     <main>
       <div id="chart-wrap"><div id="chart"></div></div>
       <aside>
-        <h2>L2 Order Book</h2>
-        <div class="book-head"><span>Price</span><span>Size</span><span>Orders</span></div>
-        <div id="asks"></div>
-        <div id="spread" class="spread-bar">Spread: -</div>
-        <div id="bids"></div>
+        <div class="side-tabs">
+          <button id="tab-book" type="button" aria-controls="book-panel" aria-pressed="true">Order Book</button>
+          <button id="tab-trades" type="button" aria-controls="trades-panel" aria-pressed="false">Trades</button>
+        </div>
+        <section id="book-panel">
+          <h2>L2 Order Book</h2>
+          <div class="book-head"><span>Price</span><span>Size</span><span>Orders</span></div>
+          <div id="asks"></div>
+          <div id="spread" class="spread-bar">Spread: -</div>
+          <div id="bids"></div>
+        </section>
+        <section id="trades-panel" hidden>
+          <h2>Recent Public Trades</h2>
+          <label for="trade-min">Minimum value <input id="trade-min" type="number" min="0" step="any" value="0" /></label>
+          <p id="trade-summary"></p>
+          <p id="trade-status" role="status"></p>
+          <div class="book-head"><span>Price</span><span>Size</span><span>Time (UTC)</span></div>
+          <div id="trades"></div>
+        </section>
       </aside>
     </main>
-    <script>
+    <script type="module">
+      import {
+        candlesToCsv, computeChartIndicators, mergeChartTrades, summariseChartTrades, tradesToCsv,
+      } from '/assets/indicators.js';
+
       const chartContainer = document.getElementById('chart');
       const chart = LightweightCharts.createChart(chartContainer, {
         layout: { background: { color: '#0b0e14' }, textColor: '#c3cddf' },
@@ -246,6 +307,163 @@
       const statFunding = document.getElementById('stat-funding');
       const statOi = document.getElementById('stat-oi');
       const statVol = document.getElementById('stat-vol');
+
+      let chartCandles = [];
+      let chartTrades = [];
+      let resolvedCoin = 'BTC';
+      let indicatorTimer = null;
+      let tradeTimer = null;
+      let tradeLoadSeq = 0;
+      const indicatorToggles = [...document.querySelectorAll('[data-indicator]')];
+      const indicatorSeries = new Map();
+
+      function selectedIndicators() {
+        return indicatorToggles.filter((el) => el.checked).map((el) => el.dataset.indicator);
+      }
+
+      function line(color) {
+        return chart.addSeries(LightweightCharts.LineSeries, {
+          color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+        });
+      }
+
+      function priceText(value) {
+        return new Intl.NumberFormat('en-GB', { maximumSignificantDigits: 7 }).format(value);
+      }
+
+      function renderIndicators() {
+        if (indicatorTimer !== null) {
+          clearTimeout(indicatorTimer);
+          indicatorTimer = null;
+        }
+        const selected = selectedIndicators();
+        const data = selected.length ? computeChartIndicators(chartCandles) : null;
+        const values = data ? {
+          ema20: data.ema20,
+          ema50: data.ema50,
+          upper: data.bollinger.upper,
+          middle: data.bollinger.middle,
+          lower: data.bollinger.lower,
+          vwap: data.vwap,
+          rsi: data.rsi14,
+        } : {};
+        const definitions = {
+          ema20: ['ema', '#f6c453'],
+          ema50: ['ema', '#ff8a4c'],
+          upper: ['bollinger', '#b49aff'],
+          middle: ['bollinger', '#70618f'],
+          lower: ['bollinger', '#b49aff'],
+          vwap: ['vwap', '#4c8dff'],
+          rsi: ['rsi', '#e39bd2'],
+        };
+        for (const [key, [group, color]] of Object.entries(definitions)) {
+          if (!selected.includes(group)) {
+            const old = indicatorSeries.get(key);
+            if (old) {
+              chart.removeSeries(old);
+              indicatorSeries.delete(key);
+            }
+            continue;
+          }
+          if (!indicatorSeries.has(key)) {
+            const series = key === 'rsi'
+              ? chart.addSeries(LightweightCharts.LineSeries, {
+                  color, lineWidth: 1, title: 'RSI 14', priceLineVisible: false,
+                  priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+                  autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+                }, 1)
+              : line(color);
+            if (key === 'rsi') {
+              for (const price of [30, 70]) {
+                series.createPriceLine({ price, color: '#59657a', lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+              }
+              const panes = chart.panes();
+              if (panes[1]) {
+                const height = panes[0].getHeight() + panes[1].getHeight();
+                panes[1].setHeight(Math.round(height / 4));
+              }
+            }
+            indicatorSeries.set(key, series);
+          }
+          const points = values[key] || [];
+          const series = indicatorSeries.get(key);
+          if (key !== 'rsi' && points.length) {
+            const last = Math.abs(points[points.length - 1].value);
+            const precision = last >= 100 ? 2 : last > 0 ? Math.min(12, Math.max(2, 4 - Math.floor(Math.log10(last)))) : 2;
+            series.applyOptions({ priceFormat: { type: 'price', precision, minMove: 10 ** -precision } });
+          }
+          series.setData(points);
+        }
+        const labels = [];
+        if (data) {
+          const add = (name, points, rsi = false) => {
+            const p = points[points.length - 1];
+            labels.push(name + ' ' + (p ? (rsi ? p.value.toFixed(1) : priceText(p.value)) : '-'));
+          };
+          if (selected.includes('ema')) { add('EMA 20', data.ema20); add('EMA 50', data.ema50); }
+          if (selected.includes('bollinger')) add('BB middle', data.bollinger.middle);
+          if (selected.includes('vwap')) add('VWAP', data.vwap);
+          if (selected.includes('rsi')) add('RSI 14', data.rsi14, true);
+        }
+        document.getElementById('indicator-values').textContent = labels.join(' | ');
+        document.getElementById('export-candles').disabled = chartCandles.length === 0;
+      }
+
+      function filteredTrades() {
+        const input = document.getElementById('trade-min');
+        const min = Number(input.value);
+        const valid = Number.isFinite(min) && min >= 0;
+        return chartTrades.filter((t) => !valid || t.value >= min);
+      }
+
+      function renderTrades() {
+        if (tradeTimer !== null) {
+          clearTimeout(tradeTimer);
+          tradeTimer = null;
+        }
+        const trades = filteredTrades();
+        const summary = summariseChartTrades(trades);
+        document.getElementById('trade-summary').textContent =
+          summary.count + ' of ' + chartTrades.length + ' recent trades. Buy ' + fmtCompact(summary.buyValue) +
+          ', sell ' + fmtCompact(summary.sellValue) + ', difference ' +
+          (summary.deltaValue > 0 ? '+' : '') + fmtCompact(summary.deltaValue) +
+          ' (quote asset).';
+        const fragment = document.createDocumentFragment();
+        for (const t of trades.slice(0, 100)) {
+          const row = document.createElement('div');
+          row.className = 'book-row ' + (t.side === 'buy' ? 'bid' : 'ask');
+          row.title = (t.side === 'buy' ? 'Buy' : 'Sell') + ', value ' + priceText(t.value);
+          for (const [cls, text] of [
+            ['px', t.px], ['sz', t.sz], ['n', new Date(t.time).toISOString().slice(11, 19)],
+          ]) {
+            const cell = document.createElement('span');
+            cell.className = cls;
+            cell.textContent = text;
+            row.appendChild(cell);
+          }
+          fragment.appendChild(row);
+        }
+        document.getElementById('trades').replaceChildren(fragment);
+        document.getElementById('export-trades').disabled = trades.length === 0;
+      }
+
+      async function loadRecentTrades(coin, seq) {
+        const request = ++tradeLoadSeq;
+        try {
+          const res = await fetch('/api/trades?coin=' + encodeURIComponent(coin) + '&limit=500');
+          if (seq !== loadSeq || request !== tradeLoadSeq) return;
+          if (res.status === 501) return;
+          const payload = await res.json();
+          if (seq !== loadSeq || request !== tradeLoadSeq) return;
+          if (!res.ok) throw new Error(payload.error || 'HTTP ' + res.status);
+          chartTrades = mergeChartTrades(chartTrades, payload.trades || []);
+          document.getElementById('trade-status').textContent = '';
+          renderTrades();
+        } catch (err) {
+          if (seq !== loadSeq || request !== tradeLoadSeq) return;
+          document.getElementById('trade-status').textContent = 'Could not load recent trades: ' + err.message;
+        }
+      }
 
       let eventSource = null;
       let currentCoin = 'BTC';
@@ -321,6 +539,8 @@
           })),
         );
         lastBarTime = sorted.length ? sorted[sorted.length - 1].time : 0;
+        chartCandles = sorted;
+        renderIndicators();
         chart.timeScale().fitContent();
       }
 
@@ -335,11 +555,14 @@
         const next = new URL(location.href);
         next.searchParams.set('coin', coin);
         next.searchParams.set('interval', interval);
+        const indicators = selectedIndicators();
+        if (indicators.length) next.searchParams.set('indicators', indicators.join(','));
+        else next.searchParams.delete('indicators');
         history.replaceState(null, '', next);
       }
 
       function openStream(coin, interval, seq) {
-        const source = new EventSource(`/api/stream?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}`);
+        const source = new EventSource(`/api/stream?coin=${encodeURIComponent(coin)}&interval=${encodeURIComponent(interval)}&trades=1`);
         eventSource = source;
         source.addEventListener('ready', () => {
           if (seq === loadSeq) dot.classList.add('live');
@@ -347,6 +570,7 @@
         source.addEventListener('reconnected', async () => {
           // Upstream WebSocket reconnected and resubscribed; reload history to fill any gap.
           if (seq !== loadSeq) return;
+          loadRecentTrades(coin, seq);
           try {
             const payload = await fetchHistory(coin, interval);
             if (seq === loadSeq) setCandles(payload.candles || []);
@@ -361,11 +585,26 @@
           if (c.time < lastBarTime) return;
           lastBarTime = c.time;
           candleSeries.update({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close });
+          if (chartCandles.length && chartCandles[chartCandles.length - 1].time === c.time) {
+            chartCandles[chartCandles.length - 1] = c;
+          } else {
+            chartCandles.push(c);
+            if (chartCandles.length > 2000) chartCandles.shift();
+          }
+          if (indicatorTimer === null) indicatorTimer = setTimeout(renderIndicators, 150);
           volumeSeries.update({
             time: c.time,
             value: c.volume,
             color: c.close >= c.open ? 'rgba(38,166,154,0.35)' : 'rgba(239,83,80,0.35)',
           });
+        });
+        source.addEventListener('trades', (e) => {
+          if (seq !== loadSeq) return;
+          const payload = JSON.parse(e.data);
+          if (payload.coin !== resolvedCoin) return;
+          chartTrades = mergeChartTrades(chartTrades, payload.trades || []);
+          document.getElementById('trade-status').textContent = '';
+          if (tradeTimer === null) tradeTimer = setTimeout(renderTrades, 150);
         });
         source.addEventListener('l2Book', (e) => {
           if (seq !== loadSeq) return;
@@ -405,6 +644,11 @@
         showError('');
         currentCoin = coin;
         currentInterval = interval;
+        chartTrades = [];
+        chartCandles = [];
+        renderIndicators();
+        renderTrades();
+        document.getElementById('trade-status').textContent = '';
 
         let payload;
         try {
@@ -419,13 +663,57 @@
         if (seq !== loadSeq) return;
 
         const resolved = payload.coin || coin;
+        resolvedCoin = resolved;
         document.getElementById('market-label').textContent =
           payload.kind ? `${resolved} (${payload.kind})` : resolved;
         setCandles(payload.candles || []);
         renderBook([], []);
         updateUrl(coin, interval);
         openStream(coin, interval, seq);
+        loadRecentTrades(coin, seq);
       }
+
+      const initialIndicators = (params.get('indicators') || '').split(',');
+      for (const toggle of indicatorToggles) {
+        toggle.checked = initialIndicators.includes(toggle.dataset.indicator);
+        toggle.addEventListener('change', () => {
+          renderIndicators();
+          updateUrl(currentCoin, currentInterval);
+        });
+      }
+
+      function showSidePanel(trades) {
+        document.getElementById('book-panel').hidden = trades;
+        document.getElementById('trades-panel').hidden = !trades;
+        document.getElementById('tab-book').setAttribute('aria-pressed', String(!trades));
+        document.getElementById('tab-trades').setAttribute('aria-pressed', String(trades));
+      }
+      document.getElementById('tab-book').addEventListener('click', () => showSidePanel(false));
+      document.getElementById('tab-trades').addEventListener('click', () => showSidePanel(true));
+      document.getElementById('trade-min').addEventListener('input', (e) => {
+        const value = e.target.value;
+        const invalid = !e.target.validity.valid || (value !== '' && (!Number.isFinite(Number(value)) || Number(value) < 0));
+        document.getElementById('trade-status').textContent = invalid ? 'Minimum value must be 0 or greater.' : '';
+        if (!invalid) renderTrades();
+      });
+
+      function downloadCsv(content, kind) {
+        const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = ('hyperliquid-' + resolvedCoin + '-' + kind + '.csv').replace(/[^A-Za-z0-9_.-]/g, '_');
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      document.getElementById('export-candles').addEventListener('click', () => {
+        if (chartCandles.length) downloadCsv(candlesToCsv(chartCandles, resolvedCoin, currentInterval), currentInterval + '-candles');
+      });
+      document.getElementById('export-trades').addEventListener('click', () => {
+        const trades = filteredTrades();
+        if (trades.length) downloadCsv(tradesToCsv(trades), 'trades');
+      });
 
       coinSelect.addEventListener('change', () => loadMarket(coinSelect.value, intervalSelect.value));
       intervalSelect.addEventListener('change', () => loadMarket(currentCoin, intervalSelect.value));
