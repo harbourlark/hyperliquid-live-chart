@@ -45,3 +45,13 @@ export {
   type IndicatorPoint,
   type TradeSummary,
 } from './indicators.js';
+
+export {
+  fundingHistoryToCsv,
+  loadFundingHistory,
+  unsupportedFundingHistory,
+  type ChartFundingHistory,
+  type ChartFundingPoint,
+  type DailyFunding,
+  type FundingHistoryClient,
+} from './funding.js';

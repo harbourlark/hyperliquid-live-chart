@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a Funding panel and `/api/funding` for paginated historical funding on perpetual and HIP-3 markets, with daily UTC totals and CSV exports.
+
 - Added live public trades to the chart UI, with value filtering, buy/sell summaries and duplicate removal after reconnects.
 - Added optional EMA, Bollinger Bands, VWAP and RSI indicators, shareable through the `indicators` page URL parameter.
 - Added `/api/indicators`, `/api/trades`, optional `trades=1` SSE events, and CSV exports through the UI and HTTP API.

@@ -310,6 +310,27 @@ Output fields:
 | `funding.direction` | `longs-pay`, `shorts-pay` or `neutral` |
 | `funding.openInterestNotional` | Open interest multiplied by mark price |
 
+### `GET /api/funding`
+
+Returns paginated historical funding for a perpetual market, including HIP-3 markets, with summary statistics and daily UTC totals. Rates are fractions: `0.0001` means 0.01%.
+
+```sh
+curl 'http://127.0.0.1:3080/api/funding?coin=BTC&days=7'
+curl -o funding.csv 'http://127.0.0.1:3080/api/funding?coin=xyz:TSLA&days=30&format=csv&group=day'
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `coin` | Market name. Defaults to BTC |
+| `days` | Number of days, from 1 to 30. Defaults to 7 |
+| `end` | Optional ISO 8601 UTC end time, for example `2026-12-01T00:00:00Z`. Defaults to now |
+| `format` | `json` (default) or `csv` |
+| `group` | CSV grouping: `hour` (default) or `day`. JSON always includes both hourly `points` and `daily` totals |
+
+The response's `complete` field is false if the pagination limit prevented the server from retrieving the whole period. Spot and outcome markets return `supported: false` and empty records. The annualised rate is a simple extrapolation of the average hourly rate.
+
+Open the chart with `/?coin=BTC&panel=funding&fundingDays=30` to show the Funding panel directly. Use `loadFundingHistory()` from the package root to retrieve the same report in your own application.
+
 ### `GET /api/stream`
 
 Server-Sent Events (`text/event-stream`) endpoint that opens a dedicated `WebsocketClient` subscription for `coin` and `interval` and cleans up all sockets automatically when the client disconnects. Unknown coins and unsupported intervals return a JSON HTTP 400 response before the stream starts.

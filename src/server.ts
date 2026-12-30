@@ -27,6 +27,14 @@ import {
 } from './analytics.js';
 
 import {
+  FUNDING_DAY_MS,
+  fundingHistoryToCsv,
+  loadFundingHistory,
+  unsupportedFundingHistory,
+  type FundingHistoryClient,
+} from './funding.js';
+
+import {
   candlesToCsv,
   computeChartIndicators,
   mergeChartTrades,
@@ -262,6 +270,8 @@ export interface LiveChartRestClient {
   getPerpAssetContexts(params?: { dex?: string }): Promise<PerpMetaAndAssetContexts>;
   /** Optional: recent public trades. Provided by the SDK RestClient. */
   getRecentTrades?(params: { coin: string }): Promise<Trade[]>;
+  /** Optional: historical perpetual funding rates. Provided by the SDK RestClient. */
+  getFundingHistory?: FundingHistoryClient['getFundingHistory'];
   /** Optional: canonical coin lookup. Provided by the SDK RestClient. */
   nameToCoin?(name: string): Promise<string>;
   /** Optional: asset kind lookup (perp, spot, hip3, outcome). Provided by the SDK RestClient. */
@@ -396,6 +406,60 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           coin, requestedCoin: requested, kind, testnet,
           trades, summary: summariseChartTrades(trades),
         });
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/funding') {
+        const format = parseFormat(reqUrl.searchParams.get('format'));
+        const requested = normaliseCoin(reqUrl.searchParams.get('coin'));
+        const daysRaw = reqUrl.searchParams.get('days') ?? '7';
+        const days = Number(daysRaw);
+        if (!/^\d+$/.test(daysRaw) || !Number.isInteger(days) || days < 1 || days > 30) {
+          throw new InvalidQueryError('days must be an integer between 1 and 30.');
+        }
+        const group = reqUrl.searchParams.get('group') ?? 'hour';
+        if (group !== 'hour' && group !== 'day') {
+          throw new InvalidQueryError('group must be hour or day.');
+        }
+        const { coin, kind } = await resolveCoin(restClient, requested);
+        const endRaw = reqUrl.searchParams.get('end');
+        const now = Date.now();
+        let endTime = now;
+        if (endRaw !== null) {
+          if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(endRaw)) {
+            throw new InvalidQueryError('end must be an ISO 8601 UTC timestamp.');
+          }
+          endTime = Date.parse(endRaw);
+          if (!Number.isFinite(endTime) || endTime > now || new Date(endTime).toISOString().slice(0, 19) !== endRaw.slice(0, 19)) {
+            throw new InvalidQueryError('end must be a valid UTC timestamp that is not in the future.');
+          }
+        }
+        const startTime = endTime - days * FUNDING_DAY_MS;
+        let history;
+        if (kind === 'spot' || kind === 'outcome') {
+          history = unsupportedFundingHistory(coin, startTime, endTime);
+        } else {
+          const fetchFunding = restClient.getFundingHistory;
+          if (!fetchFunding) {
+            sendJson(res, 501, { error: 'The configured REST client does not implement getFundingHistory().' });
+            return;
+          }
+          history = await loadFundingHistory(
+            { getFundingHistory: (params) => fetchFunding.call(restClient, params) },
+            coin, startTime, endTime,
+          );
+        }
+        if (format === 'csv') {
+          if (group === 'day') {
+            const lines = ['date,count,funding_rate,average_funding_rate',
+              ...history.daily.map((d) => [d.date, d.count, d.fundingRate, d.averageFundingRate].join(','))];
+            sendCsv(res, coin, days + 'd-funding-daily', lines.join('\n') + '\n');
+          } else {
+            sendCsv(res, coin, days + 'd-funding', fundingHistoryToCsv(history));
+          }
+          return;
+        }
+        sendJson(res, 200, { ...history, requestedCoin: requested, kind, testnet });
         return;
       }
 

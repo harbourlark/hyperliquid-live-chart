@@ -159,7 +159,8 @@
         border-color: var(--border);
       }
       button:disabled { opacity: 0.45; cursor: default; }
-      .side-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+      .side-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+      aside .side-tabs button { flex: 1; white-space: nowrap; padding: 4px 2px; }
       .side-tabs button { flex: 1; }
       .side-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); background: #1c2940; }
       aside { overflow-y: auto; }
@@ -169,6 +170,12 @@
       #trade-summary, #trade-status { font-size: 12px; color: var(--muted); margin: 0 0 8px; line-height: 1.5; }
       .trade-buy { color: var(--green); }
       .trade-sell { color: var(--red); }
+      #funding-panel { font-size: 12px; }
+      #funding-panel label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--muted); }
+      #funding-summary, #funding-status { color: var(--muted); line-height: 1.5; margin: 0 0 8px; }
+      #funding-chart { display: block; width: 100%; height: 120px; margin-bottom: 8px; }
+      .funding-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; padding: 3px 0; font-variant-numeric: tabular-nums; }
+      .funding-row span:not(:first-child) { text-align: right; }
       @media (max-width: 900px) {
         main { grid-template-columns: 1fr; grid-template-rows: 1fr 260px; }
         aside { border-left: none; border-top: 1px solid var(--border); }
@@ -241,6 +248,7 @@
         <div class="side-tabs">
           <button id="tab-book" type="button" aria-controls="book-panel" aria-pressed="true">Order Book</button>
           <button id="tab-trades" type="button" aria-controls="trades-panel" aria-pressed="false">Trades</button>
+          <button id="tab-funding" type="button" aria-controls="funding-panel" aria-pressed="false">Funding</button>
         </div>
         <section id="book-panel">
           <h2>L2 Order Book</h2>
@@ -256,6 +264,29 @@
           <p id="trade-status" role="status"></p>
           <div class="book-head"><span>Price</span><span>Size</span><span>Time (UTC)</span></div>
           <div id="trades"></div>
+        </section>
+        <section id="funding-panel" hidden>
+          <h2>Funding History</h2>
+          <label for="funding-days">Period
+            <select id="funding-days">
+              <option value="1">1 day</option>
+              <option value="7" selected>7 days</option>
+              <option value="14">14 days</option>
+              <option value="30">30 days</option>
+            </select>
+          </label>
+          <label for="funding-group">View
+            <select id="funding-group">
+              <option value="hour">Hourly</option>
+              <option value="day">Daily (UTC)</option>
+            </select>
+          </label>
+          <p id="funding-summary"></p>
+          <svg id="funding-chart" viewBox="0 0 260 120" preserveAspectRatio="none" role="img" aria-label="Historical funding rates"></svg>
+          <p id="funding-status" role="status"></p>
+          <button id="funding-export" type="button" disabled style="margin-bottom:8px">Funding CSV</button>
+          <div class="funding-row book-head"><span>Time (UTC)</span><span>Rate</span><span id="funding-third">Cumulative</span></div>
+          <div id="funding-rows"></div>
         </section>
       </aside>
     </main>
@@ -642,8 +673,10 @@
         }
         dot.classList.remove('live');
         showError('');
+        const fundingMarketChanged = currentCoin !== coin;
         currentCoin = coin;
         currentInterval = interval;
+        if (fundingMarketChanged && !fundingPanel.hidden) loadFundingPanel();
         chartTrades = [];
         chartCandles = [];
         renderIndicators();
@@ -683,6 +716,9 @@
       }
 
       function showSidePanel(trades) {
+        fundingPanel.hidden = true;
+        fundingSeq++;
+        document.getElementById('tab-funding').setAttribute('aria-pressed', 'false');
         document.getElementById('book-panel').hidden = trades;
         document.getElementById('trades-panel').hidden = !trades;
         document.getElementById('tab-book').setAttribute('aria-pressed', String(!trades));
@@ -726,6 +762,127 @@
         input.value = '';
         loadMarket(coinSelect.value, intervalSelect.value);
       });
+      const fundingPanel = document.getElementById('funding-panel');
+      const fundingDays = document.getElementById('funding-days');
+      const fundingGroup = document.getElementById('funding-group');
+      const fundingExport = document.getElementById('funding-export');
+      let fundingSeq = 0;
+
+      function fundingQuery() {
+        return new URLSearchParams({ coin: currentCoin, days: fundingDays.value });
+      }
+      function fundingPercent(value) {
+        return value === null || value === undefined ? '-' : (value * 100).toFixed(4) + '%';
+      }
+      async function loadFundingPanel() {
+        const seq = ++fundingSeq;
+        const status = document.getElementById('funding-status');
+        const summary = document.getElementById('funding-summary');
+        const rows = document.getElementById('funding-rows');
+        const svg = document.getElementById('funding-chart');
+        fundingExport.disabled = true;
+        status.textContent = 'Loading funding history...';
+        summary.textContent = '';
+        rows.replaceChildren();
+        svg.replaceChildren();
+        try {
+          const response = await fetch('/api/funding?' + fundingQuery());
+          const data = await response.json();
+          if (seq !== fundingSeq) return;
+          if (!response.ok) throw new Error(data.error || 'Could not load funding history.');
+          if (!data.supported) {
+            status.textContent = 'This market has no funding history.';
+            return;
+          }
+          if (!data.points.length) {
+            status.textContent = 'No funding records for this period.';
+            return;
+          }
+          const s = data.summary;
+          summary.textContent = 'Cumulative ' + fundingPercent(s.cumulativeFundingRate) +
+            ' | Average hourly ' + fundingPercent(s.averageFundingRate) +
+            ' | Annualised ' + fundingPercent(s.annualisedFundingRate) +
+            ' | Positive ' + s.positive + ', negative ' + s.negative + ', zero ' + s.zero;
+          const values = data.points.map(p => p.fundingRate);
+          const max = Math.max(0, ...values);
+          const min = Math.min(0, ...values);
+          const range = max - min || 1;
+          const y = value => 4 + (max - value) / range * 112;
+          const ns = 'http://www.w3.org/2000/svg';
+          const axis = document.createElementNS(ns, 'line');
+          axis.setAttribute('x1', '0');
+          axis.setAttribute('x2', '260');
+          axis.setAttribute('y1', String(y(0)));
+          axis.setAttribute('y2', String(y(0)));
+          axis.setAttribute('stroke', '#8b97ad');
+          axis.setAttribute('stroke-width', '0.5');
+          svg.appendChild(axis);
+          data.points.forEach((p, i) => {
+            const rect = document.createElementNS(ns, 'rect');
+            const width = 260 / data.points.length;
+            rect.setAttribute('x', String(i * width));
+            rect.setAttribute('y', String(Math.min(y(0), y(p.fundingRate))));
+            rect.setAttribute('width', String(Math.max(0.5, width * 0.85)));
+            rect.setAttribute('height', String(Math.max(0.5, Math.abs(y(p.fundingRate) - y(0)))));
+            rect.setAttribute('fill', p.fundingRate < 0 ? '#ef5350' : '#26a69a');
+            const title = document.createElementNS(ns, 'title');
+            title.textContent = new Date(p.time).toISOString() + ': ' + fundingPercent(p.fundingRate);
+            rect.appendChild(title);
+            svg.appendChild(rect);
+          });
+          const daily = fundingGroup.value === 'day';
+          const entries = daily
+            ? [...data.daily].reverse().map(d => [d.date, fundingPercent(d.fundingRate), fundingPercent(d.averageFundingRate)])
+            : [...data.points].reverse().slice(0, 48).map(p => [
+                new Date(p.time).toISOString().slice(5, 16).replace('T', ' '),
+                fundingPercent(p.fundingRate),
+                fundingPercent(p.cumulativeFundingRate),
+              ]);
+          document.getElementById('funding-third').textContent = daily ? 'Average' : 'Cumulative';
+          for (const entry of entries) {
+            const row = document.createElement('div');
+            row.className = 'funding-row';
+            for (const value of entry) {
+              const cell = document.createElement('span');
+              cell.textContent = value;
+              row.appendChild(cell);
+            }
+            rows.appendChild(row);
+          }
+          status.textContent = (data.complete ? '' : 'History is incomplete. ') +
+            (daily ? 'Daily totals use UTC. The first and last days may be partial.'
+              : 'Showing the latest ' + entries.length + ' of ' + data.points.length + ' records.');
+          fundingExport.disabled = false;
+        } catch (err) {
+          if (seq !== fundingSeq) return;
+          status.textContent = err.message;
+        }
+      }
+      function showFundingPanel() {
+        document.getElementById('book-panel').hidden = true;
+        document.getElementById('trades-panel').hidden = true;
+        fundingPanel.hidden = false;
+        document.getElementById('tab-book').setAttribute('aria-pressed', 'false');
+        document.getElementById('tab-trades').setAttribute('aria-pressed', 'false');
+        document.getElementById('tab-funding').setAttribute('aria-pressed', 'true');
+        loadFundingPanel();
+      }
+      document.getElementById('tab-funding').addEventListener('click', showFundingPanel);
+      fundingDays.addEventListener('change', loadFundingPanel);
+      fundingGroup.addEventListener('change', loadFundingPanel);
+      fundingExport.addEventListener('click', () => {
+        const q = fundingQuery();
+        q.set('format', 'csv');
+        q.set('group', fundingGroup.value);
+        const a = document.createElement('a');
+        a.href = '/api/funding?' + q;
+        a.click();
+      });
+      if (params.get('panel') === 'funding') {
+        const days = params.get('fundingDays');
+        if (days && ['1', '7', '14', '30'].includes(days)) fundingDays.value = days;
+        showFundingPanel();
+      }
       loadMarket(currentCoin, currentInterval);
     </script>
   </body>
