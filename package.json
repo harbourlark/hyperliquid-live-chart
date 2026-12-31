@@ -23,6 +23,10 @@
       "types": "./dist/indicators.d.ts",
       "import": "./dist/indicators.js"
     },
+    "./compare": {
+      "types": "./dist/compare.d.ts",
+      "import": "./dist/compare.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

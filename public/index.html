@@ -238,6 +238,7 @@
       <label style="color:#e39bd2"><input type="checkbox" data-indicator="rsi" /> RSI 14</label>
       <span id="indicator-values" class="market-label"></span>
       <div class="exports">
+        <a id="compare-link" href="/compare" style="color:#79b8ff;align-self:center">Compare markets</a>
         <button id="export-candles" type="button" disabled>Candles CSV</button>
         <button id="export-trades" type="button" disabled>Trades CSV</button>
       </div>
@@ -883,6 +884,10 @@
         if (days && ['1', '7', '14', '30'].includes(days)) fundingDays.value = days;
         showFundingPanel();
       }
+      document.getElementById('compare-link').addEventListener('click', (event) => {
+        const second = currentCoin === 'BTC' ? 'ETH' : 'BTC';
+        event.currentTarget.href = '/compare?' + new URLSearchParams({ coins: currentCoin + ',' + second, interval: currentInterval });
+      });
       loadMarket(currentCoin, currentInterval);
     </script>
   </body>

@@ -55,3 +55,13 @@ export {
   type DailyFunding,
   type FundingHistoryClient,
 } from './funding.js';
+
+export {
+  compareMarkets,
+  comparisonToCsv,
+  ComparisonError,
+  type ComparisonMarket,
+  type ComparisonPoint,
+  type ComparisonSeries,
+  type MarketComparison,
+} from './compare.js';

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { compareMarkets, comparisonToCsv, ComparisonError, type ComparisonMarket } from './compare.js';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -308,6 +309,18 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
   const publicHtmlPath = path.resolve(__dirname, '../public/index.html');
   const htmlContent = options.htmlContent ?? (await fs.readFile(publicHtmlPath, 'utf8'));
 
+  type ComparisonResponse = {
+    interval: SupportedInterval;
+    bars: number;
+    closed: boolean;
+    startTime: number;
+    endTime: number;
+    testnet: boolean;
+    failures: { requestedCoin: string; error: string }[];
+    comparison: ReturnType<typeof compareMarkets>;
+  };
+  const comparisonCache = new Map<string, { expires: number; value: Promise<ComparisonResponse> }>();
+
   return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -327,6 +340,101 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(body);
+        return;
+      }
+
+      if (reqUrl.pathname === '/compare') {
+        const body = await fs.readFile(path.resolve(__dirname, '../public/compare.html'), 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(body);
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/compare') {
+        const format = parseFormat(reqUrl.searchParams.get('format'));
+        const coins = (reqUrl.searchParams.get('coins') ?? 'BTC,ETH,SOL,HYPE').split(',').map((c) => c.trim());
+        if (coins.length < 2 || coins.length > 6 || coins.some((c) => !/^[A-Za-z0-9_:@#/.-]{1,64}$/.test(c))) {
+          throw new InvalidQueryError('coins must contain 2 to 6 comma-separated market names.');
+        }
+        const interval = parseInterval(reqUrl.searchParams.get('interval') ?? '1h');
+        const barsRaw = reqUrl.searchParams.get('bars') ?? '200';
+        const bars = Number(barsRaw);
+        if (!/^[0-9]+$/.test(barsRaw) || !Number.isInteger(bars) || bars < 2 || bars > 500) {
+          throw new InvalidQueryError('bars must be an integer between 2 and 500.');
+        }
+        const closedRaw = reqUrl.searchParams.get('closed') ?? 'true';
+        if (closedRaw !== 'true' && closedRaw !== 'false') {
+          throw new InvalidQueryError('closed must be true or false.');
+        }
+        const closed = closedRaw === 'true';
+        const resolved = await Promise.all(coins.map(async (requestedCoin) => ({
+          requestedCoin,
+          coin: (await resolveCoin(restClient, normaliseCoin(requestedCoin))).coin,
+        })));
+        if (new Set(resolved.map((r) => r.coin)).size !== resolved.length) {
+          throw new InvalidQueryError('coins must refer to distinct markets.');
+        }
+        const key = JSON.stringify([resolved, interval, bars, closed]);
+        const now = Date.now();
+        let entry = comparisonCache.get(key);
+        if (!entry || entry.expires <= now) {
+          const endTime = now;
+          const startTime = endTime - (bars + 1) * INTERVAL_MS[interval];
+          const value = (async (): Promise<ComparisonResponse> => {
+            const results = await Promise.allSettled(resolved.map((r) => restClient.getCandles({
+              coin: r.coin, interval, startTime, endTime,
+            })));
+            const markets: ComparisonMarket[] = [];
+            const failures: ComparisonResponse['failures'] = [];
+            results.forEach((result, i) => {
+              const r = resolved[i];
+              if (result.status === 'rejected') {
+                failures.push({ requestedCoin: r.requestedCoin, error: formatErrorMessage(result.reason) });
+                return;
+              }
+              const unique = new Map<number, Candle>();
+              for (const c of result.value) {
+                if (c.t >= startTime && c.t <= endTime && (!closed || c.T < endTime)) unique.set(c.t, c);
+              }
+              const selected = [...unique.values()].sort((a, b) => a.t - b.t).slice(-bars);
+              if (!selected.some((c) => Number.isFinite(Number(c.c)) && Number(c.c) > 0)) {
+                failures.push({ requestedCoin: r.requestedCoin, error: 'No usable candles returned.' });
+                return;
+              }
+              markets.push({ ...r, candles: selected });
+            });
+            if (markets[0]?.coin !== resolved[0].coin) {
+              throw new Error('Unable to load benchmark ' + resolved[0].requestedCoin + ': ' + (failures[0]?.error ?? 'no data'));
+            }
+            if (markets.length < 2) {
+              throw new Error('Fewer than two markets returned data. ' + failures.map((f) => f.requestedCoin + ': ' + f.error).join('; '));
+            }
+            return {
+              interval, bars, closed, startTime, endTime, testnet, failures,
+              comparison: compareMarkets(markets, INTERVAL_MS[interval]),
+            };
+          })();
+          entry = { expires: now + 15_000, value };
+          comparisonCache.delete(key);
+          comparisonCache.set(key, entry);
+          while (comparisonCache.size > 30) {
+            const first = comparisonCache.keys().next().value;
+            if (first === undefined) break;
+            comparisonCache.delete(first);
+          }
+          const created = entry;
+          void value.then((data) => {
+            if (data.failures.length && comparisonCache.get(key) === created) comparisonCache.delete(key);
+          }, () => {
+            if (comparisonCache.get(key) === created) comparisonCache.delete(key);
+          });
+        }
+        const data = await entry.value;
+        if (format === 'csv') {
+          sendCsv(res, 'markets', interval + '-comparison', comparisonToCsv(data.comparison));
+          return;
+        }
+        sendJson(res, 200, data);
         return;
       }
 
@@ -614,7 +722,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError) {
+      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError || err instanceof ComparisonError) {
         sendJson(res, 400, { error: err.message });
         return;
       }

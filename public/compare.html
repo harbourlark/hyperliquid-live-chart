@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare Hyperliquid markets</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background:#0d1117; color:#e6edf3; }
+* { box-sizing:border-box; }
+body { margin:0 auto; max-width:1200px; padding:24px 16px; }
+a { color:#79b8ff; }
+header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+h1 { font-size:26px; margin:16px 0 8px; } h2 { font-size:18px; margin:0 0 14px; }
+p { color:#aeb8c5; line-height:1.5; }
+form,.actions,.legend { display:flex; gap:12px; align-items:end; flex-wrap:wrap; }
+label { display:grid; gap:6px; font-size:13px; color:#c9d1d9; }
+.markets { flex:1 1 280px; }
+input[type=text],select,button { background:#161b22; color:#e6edf3; border:1px solid #3b4553; border-radius:6px; padding:9px 11px; font:inherit; }
+input[type=text] { width:100%; }
+button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
+button.primary { background:#1f6feb; border-color:#1f6feb; }
+section { background:#111821; border:1px solid #293442; border-radius:10px; padding:18px; margin-top:18px; }
+svg { width:100%; height:auto; display:block; touch-action:pan-y; }
+.legend { align-items:center; margin-bottom:12px; font-size:14px; }
+.legend label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+.table { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-size:14px; text-align:right; white-space:nowrap; }
+th,td { padding:11px 10px; border-bottom:1px solid #293442; }
+th:first-child,td:first-child { text-align:left; }
+th { color:#aeb8c5; font-weight:500; }
+#status { min-height:24px; } .error { color:#ff8b82; }
+.refresh { display:flex; flex-direction:row; align-items:center; padding-bottom:12px; }
+.toolbar { justify-content:space-between; align-items:center; margin-top:16px; }
+</style>
+</head>
+<body>
+<header><a id="back" href="/">Live chart</a><span id="network"></span></header>
+<h1>Compare Hyperliquid markets</h1>
+<p>Compare 2 to 6 perpetual, spot and HIP-3 markets from a common starting value of 100. The first market is the benchmark.</p>
+<form id="form">
+<label class="markets">Markets, separated by commas<input id="coins" type="text" required value="BTC, ETH, SOL, HYPE" autocomplete="off"></label>
+<label>Interval<select id="interval"></select></label>
+<label>Bars<select id="bars"><option>50</option><option>100</option><option selected>200</option><option>500</option></select></label>
+<label>Candles<select id="closed"><option value="true">Closed only</option><option value="false">Include current candle</option></select></label>
+<button class="primary" type="submit">Compare</button>
+<label class="refresh"><input id="auto" type="checkbox"> Refresh every 60 seconds</label>
+</form>
+<p id="status" role="status"></p>
+<p id="failures" class="error" role="alert" hidden></p>
+<section>
+<div class="actions toolbar" style="margin-top:0;margin-bottom:16px"><h2 style="margin:0">Normalised prices</h2><div class="actions"><button id="csv" disabled>Download CSV</button><button id="copy" disabled>Copy link</button></div></div>
+<div id="legend" class="legend"></div>
+<svg id="chart" viewBox="0 0 1000 400" role="img" aria-label="Normalised price comparison" tabindex="0"></svg>
+<p id="detail">Hover over the chart or focus it and use the left and right arrow keys to inspect values.</p>
+</section>
+<section>
+<h2>Market statistics</h2>
+<div class="table"><table><thead><tr><th>Market</th><th>Change</th><th>Relative to benchmark</th><th>Maximum drawdown</th><th>Volatility per bar</th><th>Correlation</th><th>Beta</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p>Only timestamps present in every available market are used. Missing prices are not filled in. Drawdown uses closing prices. Volatility, correlation and beta use logarithmic returns between consecutive bars. All statistics refer to the same selected period.</p>
+</section>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const colours = ['#f6c453','#4c9aff','#b49aff','#3fb950','#ff8a65','#e39bd2'];
+const intervals = ['1m','3m','5m','15m','30m','1h','2h','4h','8h','12h','1d','3d','1w','1M'];
+for (const i of intervals) { const o=document.createElement('option'); o.value=i; o.textContent=i; $('interval').append(o); }
+$('interval').value='1h';
+let current=null, currentQuery='', controller=null, sequence=0;
+let hidden=new Set(), cursor=-1;
+const initial=new URLSearchParams(location.search);
+if(initial.has('coins')) $('coins').value=initial.get('coins');
+for(const [key,id] of [['interval','interval'],['bars','bars']]) {
+ if(initial.has(key) && [...$(id).options].some(o=>o.value===initial.get(key))) $(id).value=initial.get(key);
+}
+if(initial.get('closed')==='false') $('closed').value='false';
+const fmt=(n,d=2)=>n===null||n===undefined?'n/a':Number(n).toLocaleString('en-GB',{maximumFractionDigits:d,minimumFractionDigits:d});
+const pct=n=>n===null?'n/a':fmt(n)+'%';
+const price=n=>Number(n).toLocaleString('en-GB',{maximumSignificantDigits:8});
+const label=s=>s.requestedCoin!==s.coin && s.coin.startsWith('@') ? s.requestedCoin : s.coin;
+function svg(tag,attrs={},text) {
+ const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));
+ if(text!==undefined)e.textContent=text;
+ $('chart').append(e); return e;
+}
+function draw() {
+ const chart=$('chart'); chart.replaceChildren();
+ if(!current)return;
+ const d=current.comparison, left=70,right=980,top=18,bottom=355;
+ const visible=d.series.map((s,i)=>({s,i})).filter(({s})=>!hidden.has(s.coin));
+ let min=100,max=100;
+ for(const {s} of visible)for(const p of s.points){min=Math.min(min,p.index);max=Math.max(max,p.index);}
+ const pad=Math.max((max-min)*.08,.1); min-=pad;max+=pad;
+ const start=d.points[0].time,end=d.points[d.points.length-1].time;
+ const x=t=>left+(t-start)/(end-start)*(right-left);
+ const y=v=>bottom-(v-min)/(max-min)*(bottom-top);
+ for(let i=0;i<=4;i++){
+  const v=min+(max-min)*i/4;
+  svg('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'#293442'});
+  svg('text',{x:left-10,y:y(v)+4,'text-anchor':'end',fill:'#aeb8c5','font-size':12},fmt(v,1));
+ }
+ svg('line',{x1:left,x2:right,y1:y(100),y2:y(100),stroke:'#778394','stroke-dasharray':'5 5'});
+ for(let i=0;i<4;i++){
+  const t=start+(end-start)*i/3;
+  svg('text',{x:left+(right-left)*i/3,y:382,'text-anchor':i===0?'start':i===3?'end':'middle',fill:'#aeb8c5','font-size':12},new Date(t*1000).toISOString().slice(5,16).replace('T',' ')+' UTC');
+ }
+ for(const {s,i} of visible){
+  svg('path',{d:s.points.map((p,j)=>(j?'L':'M')+x(p.time).toFixed(2)+','+y(p.index).toFixed(2)).join(' '),fill:'none',stroke:colours[i],'stroke-width':2});
+ }
+ if(cursor>=0 && cursor<d.points.length){
+  const t=d.points[cursor].time;
+  svg('line',{x1:x(t),x2:x(t),y1:top,y2:bottom,stroke:'#8b949e'});
+  for(const {s,i} of visible)svg('circle',{cx:x(t),cy:y(s.points[cursor].index),r:4,fill:colours[i]});
+  $('detail').textContent=new Date(t*1000).toISOString().slice(0,16).replace('T',' ')+' UTC | '+visible.map(({s})=>label(s)+': '+price(s.points[cursor].close)+' ('+fmt(s.points[cursor].index)+')').join(' | ');
+ }
+}
+function setCursorFromEvent(e){
+ if(!current)return;
+ const rect=$('chart').getBoundingClientRect(),px=(e.clientX-rect.left)/rect.width*1000;
+ const pts=current.comparison.points,start=pts[0].time,end=pts[pts.length-1].time;
+ const t=start+(px-70)/910*(end-start);
+ let best=0;
+ for(let i=1;i<pts.length;i++)if(Math.abs(pts[i].time-t)<Math.abs(pts[best].time-t))best=i;
+ cursor=best;draw();
+}
+$('chart').addEventListener('pointermove',setCursorFromEvent);
+$('chart').addEventListener('pointerdown',setCursorFromEvent);
+$('chart').addEventListener('keydown',e=>{
+ if(!current||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+ e.preventDefault();
+ const n=current.comparison.points.length;
+ if(e.key==='Home')cursor=0;
+ else if(e.key==='End')cursor=n-1;
+ else if(e.key==='ArrowRight')cursor=Math.min(n-1,cursor+1);
+ else cursor=Math.max(0,cursor-1);
+ draw();
+});
+function query(){
+ return new URLSearchParams({coins:$('coins').value.split(',').map(s=>s.trim()).join(','),interval:$('interval').value,bars:$('bars').value,closed:$('closed').value});
+}
+function render(data,q){
+ const changed=q!==currentQuery;
+ current=data;currentQuery=q;
+ if(changed){hidden=new Set();cursor=-1;}
+ if(cursor>=data.comparison.points.length)cursor=-1;
+ $('network').textContent=data.testnet?'Testnet':'Mainnet';
+ $('legend').replaceChildren();$('rows').replaceChildren();
+ data.comparison.series.forEach((s,i)=>{
+  const l=document.createElement('label'),c=document.createElement('input');
+  c.type='checkbox';c.checked=!hidden.has(s.coin);l.style.color=colours[i];
+  l.append(c,document.createTextNode(label(s)+(i===0?' (benchmark)':'')));
+  c.addEventListener('change',()=>{if(c.checked)hidden.delete(s.coin);else hidden.add(s.coin);draw();});
+  $('legend').append(l);
+  const tr=document.createElement('tr');
+  const td=document.createElement('td'),a=document.createElement('a');
+  a.href='/'+ '?' +new URLSearchParams({coin:s.requestedCoin,interval:data.interval});
+  a.textContent=label(s);a.style.color=colours[i];td.append(a);tr.append(td);
+  for(const v of [pct(s.changePct),pct(s.relativePct),pct(s.maxDrawdownPct),fmt(s.volatilityPct,3)+(s.volatilityPct===null?'':'%'),fmt(s.correlation,3),fmt(s.beta,3)]){
+   const cell=document.createElement('td');cell.textContent=v;tr.append(cell);
+  }
+  $('rows').append(tr);
+ });
+ $('failures').hidden=data.failures.length===0;
+ $('failures').textContent=data.failures.map(f=>f.requestedCoin+': '+f.error).join(' | ');
+ $('status').textContent=data.comparison.alignedBars+' shared candles out of '+data.comparison.availableUnionBars+' timestamps. Updated '+new Date(data.endTime).toISOString().slice(0,19).replace('T',' ')+' UTC.';
+ $('status').classList.remove('error');
+ $('detail').textContent='Hover over the chart or focus it and use the left and right arrow keys to inspect values.';
+ $('csv').disabled=false;$('copy').disabled=false;
+ draw();
+}
+async function load(q=query()){
+ controller?.abort();controller=new AbortController();
+ const id=++sequence,text=q.toString();
+ $('status').textContent='Loading market data...';$('status').classList.remove('error');
+ try{
+  const r=await fetch('/api/compare?'+text,{signal:controller.signal});
+  const data=await r.json();
+  if(!r.ok)throw new Error(data.error||'Unable to load comparison.');
+  if(id!==sequence)return;
+  render(data,text);
+  history.replaceState(null,'','/compare?'+text);
+ }catch(e){
+  if(e.name==='AbortError'||id!==sequence)return;
+  $('status').textContent=e.message+(current?' Showing the previous comparison.':'');
+  $('status').classList.add('error');
+ }
+}
+$('form').addEventListener('submit',e=>{e.preventDefault();load();});
+$('csv').addEventListener('click',()=>{if(current)location.href='/api/compare?'+currentQuery+'&format=csv';});
+$('copy').addEventListener('click',async()=>{
+ try{await navigator.clipboard.writeText(location.origin+'/compare?'+currentQuery);$('copy').textContent='Copied';}
+ catch{$('copy').textContent='Copy from address bar';}
+ setTimeout(()=>{$('copy').textContent='Copy link';},1800);
+});
+// Refresh the comparison currently displayed, not unsubmitted form edits.
+setInterval(()=>{if($('auto').checked&&!document.hidden)load(currentQuery?new URLSearchParams(currentQuery):query());},60000);
+load();
+})();
+</script>
+</body>
+</html>

@@ -137,6 +137,34 @@ const csv = candlesToCsv(candles, 'BTC', '15m');
 
 See the [Hyperliquid SDK documentation](https://docs.siebly.com/hyperliquid/) for the underlying `getRecentTrades()`, `getCandles()` and WebSocket APIs.
 
+## Compare several markets
+
+Open the [comparison page](http://127.0.0.1:3080/compare?coins=BTC,ETH,SOL,HYPE&interval=1h&bars=200) or select **Compare markets** in the main chart. The page supports 2 to 6 perpetual, spot and HIP-3 markets, for example `coins=BTC,HYPE/USDC,xyz:TSLA`.
+
+- Every series starts at 100 on the first timestamp shared by all available markets.
+- The first market is the benchmark. The table shows change, relative performance, maximum closing-price drawdown, per-bar volatility, correlation and beta.
+- Hide individual lines, inspect values with the pointer or arrow keys, copy a shareable link, refresh every 60 seconds or download aligned data as CSV.
+- Only closed candles are used by default. Select **Include current candle** to include live values.
+- If a market other than the benchmark is unavailable, the page reports it and compares the remaining markets when at least two are available.
+
+The same calculations are available without network access from `hyperliquid-live-chart/compare`:
+
+```ts
+import { RestClient } from '@siebly/hyperliquid-api';
+import { compareMarkets } from 'hyperliquid-live-chart/compare';
+
+const client = new RestClient();
+const endTime = Date.now();
+const markets = await Promise.all(['BTC', 'ETH'].map(async (coin) => ({
+  coin,
+  requestedCoin: coin,
+  candles: await client.getCandles({ coin, interval: '1h', startTime: endTime - 48 * 3600000, endTime }),
+})));
+console.log(compareMarkets(markets, 3600000));
+```
+
+See [Siebly](https://siebly.com/) and the [Hyperliquid SDK documentation](https://docs.siebly.com/hyperliquid/) for the underlying data clients.
+
 ## Coin names
 
 Every `coin` value is cleaned and then resolved to the canonical Hyperliquid name with the SDK `nameToCoin()`. Responses include the canonical `coin`, the cleaned `requestedCoin`, and the market `kind` (`perp`, `spot`, `hip3` or `outcome`).
@@ -330,6 +358,25 @@ curl -o funding.csv 'http://127.0.0.1:3080/api/funding?coin=xyz:TSLA&days=30&for
 The response's `complete` field is false if the pagination limit prevented the server from retrieving the whole period. Spot and outcome markets return `supported: false` and empty records. The annualised rate is a simple extrapolation of the average hourly rate.
 
 Open the chart with `/?coin=BTC&panel=funding&fundingDays=30` to show the Funding panel directly. Use `loadFundingHistory()` from the package root to retrieve the same report in your own application.
+
+### `GET /api/compare`
+
+Returns aligned, normalised candle data as JSON. The corresponding browser page is `GET /compare`.
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `coins` | `BTC,ETH,SOL,HYPE` | 2 to 6 distinct comma-separated markets; the first is the benchmark |
+| `interval` | `1h` | Supported candle interval |
+| `bars` | `200` | Latest bars per market, from 2 to 500 |
+| `closed` | `true` | Exclude unfinished candles; use `false` to include them |
+| `format` | `json` | `json` or `csv` |
+
+The JSON response contains `comparison`, `failures`, the network and the requested time range. CSV rows contain `time_utc,coin,close,index_100`. Complete responses are cached for up to 15 seconds, so a subsequent CSV download usually uses the same data. Missing timestamps are excluded rather than interpolated. Volatility, correlation and beta are calculated from logarithmic returns across consecutive intervals and are `null` when there is insufficient data or the variance makes them undefined.
+
+```bash
+curl 'http://127.0.0.1:3080/api/compare?coins=BTC,ETH,SOL&interval=4h&bars=100'
+curl -OJ 'http://127.0.0.1:3080/api/compare?coins=BTC,ETH&interval=1d&format=csv'
+```
 
 ### `GET /api/stream`
 

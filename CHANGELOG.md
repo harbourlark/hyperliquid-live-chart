@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added a multi-market comparison page at `/compare`, `/api/compare` with JSON and CSV output, and the `hyperliquid-live-chart/compare` library entry point.
+
+
 - Added a Funding panel and `/api/funding` for paginated historical funding on perpetual and HIP-3 markets, with daily UTC totals and CSV exports.
 
 - Added live public trades to the chart UI, with value filtering, buy/sell summaries and duplicate removal after reconnects.
