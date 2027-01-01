@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyperliquid volume profile</title>
+<style>
+:root {color-scheme:dark;font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1100px;padding:24px 16px}
+a{color:#79b8ff}
+h1{font-size:26px;margin:16px 0 8px}h2{font-size:18px;margin:0 0 14px}
+p{color:#aeb8c5;line-height:1.5}
+form,.actions,.summary{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+label{display:grid;gap:6px;font-size:13px;color:#c9d1d9}
+input,select,button{background:#161b22;color:#e6edf3;border:1px solid #3b4553;border-radius:6px;padding:9px 11px;font:inherit;max-width:100%}
+button{cursor:pointer}button.primary{background:#1f6feb;border-color:#1f6feb}
+section{background:#111821;border:1px solid #293442;border-radius:10px;padding:18px;margin-top:18px}
+.summary{align-items:stretch}
+.stat{flex:1 1 140px;background:#161f2b;padding:12px;border-radius:8px}
+.stat span{display:block;color:#aeb8c5;font-size:12px;margin-bottom:6px}
+.stat strong{font-size:19px}
+.table{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:right;white-space:nowrap}
+th,td{padding:6px 10px;border-bottom:1px solid #293442}
+th:first-child,td:first-child{text-align:left}
+.barcell{width:45%;min-width:140px}
+.bar{display:flex;height:15px;min-width:1px}
+.rising{background:#3fb950;display:inline-block}.falling{background:#f06565;display:inline-block}.flat{background:#8b949e;display:inline-block}
+.legend span{width:10px;height:10px;margin:0 5px 0 12px}
+tr.value{background:#172538}
+tr.poc td{outline:1px solid #f6c453;outline-offset:-1px}
+#status.error{color:#ff8585}
+footer{margin-top:20px;font-size:13px;color:#aeb8c5}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<nav><a id="back" href="/">Live chart</a> · <a href="/compare">Compare markets</a></nav>
+<h1>Hyperliquid volume profile</h1>
+<p>See how traded volume is distributed across prices for perpetual, spot and HIP-3 markets.</p>
+<form id="form">
+<label>Market<input id="coin" type="text" value="BTC" required maxlength="64" list="coins"><datalist id="coins"><option>BTC</option><option>ETH</option><option>SOL</option><option>HYPE</option><option>HYPE/USDC</option><option>xyz:TSLA</option></datalist></label>
+<label>Interval<select id="interval"></select></label>
+<label>Candles<input id="bars" type="number" min="1" max="1000" step="1" value="200" required style="width:100px"></label>
+<label>Price bins<input id="bins" type="number" min="5" max="100" step="1" value="30" required style="width:90px"></label>
+<label>Value area (%)<input id="valueArea" type="number" min="1" max="100" step="1" value="70" required style="width:110px"></label>
+<label>Include current candle<select id="closed"><option value="true">No, closed candles</option><option value="false">Yes</option></select></label>
+<label>Refresh<select id="refresh"><option value="0">Manual</option><option value="30">Every 30 seconds</option><option value="60">Every minute</option></select></label>
+<button class="primary" type="submit">Load profile</button>
+</form>
+<p id="status" role="status" aria-live="polite">Loading…</p>
+<div id="content" hidden>
+<section>
+<div class="actions" style="justify-content:space-between;margin-bottom:14px"><h2 id="heading" style="margin:0"></h2><a id="csv" href="#">Download CSV</a></div>
+<div class="summary" id="summary"></div>
+<p id="details"></p>
+</section>
+<section>
+<h2>Volume by price</h2>
+<p class="legend"><span class="rising"></span>Rising candles<span class="falling"></span>Falling candles<span class="flat"></span>Unchanged candles</p>
+<p>Highlighted rows are within the value area. The outlined row is the point of control, the price bin with the most volume.</p>
+<div class="table"><table>
+<thead><tr><th scope="col">Price range</th><th scope="col">Volume</th><th scope="col">Share</th><th scope="col">Distribution</th><th scope="col">Estimated notional</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+</section>
+</div>
+<section>
+<h2>How the profile is calculated</h2>
+<p>Each candle's volume is distributed evenly between its low and high prices, so the result is an estimate. Green and red represent candle direction, not buyer and seller initiated trades. The value area starts at the point of control and expands to the adjacent price bin with more volume until it reaches the selected percentage. Equal point of control values use the bin closest to the latest closing price.</p>
+</section>
+<footer>Built with <a href="https://docs.siebly.com/hyperliquid/">@siebly/hyperliquid-api</a> by <a href="https://siebly.io/">Siebly</a>.</footer>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const fields = ['coin','interval','bars','bins','valueArea','closed'];
+const intervals = ['1m','3m','5m','15m','30m','1h','2h','4h','8h','12h','1d','3d','1w','1M'];
+for (const i of intervals) { const o=document.createElement('option'); o.value=i; o.textContent=i; $('interval').append(o); }
+$('interval').value='1h';
+const initial=new URLSearchParams(location.search);
+for(const f of fields) if(initial.has(f)) $(f).value=initial.get(f);
+if(initial.has('refresh')) $('refresh').value=initial.get('refresh');
+let controller=null, sequence=0, timer=null, currentQuery=null;
+const fmt=n=>n===null||n===undefined?'n/a':Number(n).toLocaleString('en-GB',{maximumFractionDigits:2});
+const price=n=>n===null||n===undefined?'n/a':Number(n).toLocaleString('en-GB',{maximumSignificantDigits:8});
+const label=d=>d.requestedCoin!==d.coin&&d.coin.startsWith('@')?d.requestedCoin:d.coin;
+function render(d,q) {
+ const p=d.profile;
+ $('heading').textContent=label(d)+' · '+d.interval+' · '+(d.testnet?'Testnet':'Mainnet');
+ document.title=label(d)+' volume profile | Hyperliquid';
+ $('csv').href='/api/volume-profile?'+new URLSearchParams([...q,['format','csv']]);
+ $('back').href='/?'+new URLSearchParams({coin:label(d),interval:d.interval});
+ $('summary').replaceChildren();
+ const stats=[
+ ['Point of control',price(p.pointOfControl)],
+ ['Value area',p.valueAreaLow===null?'n/a':price(p.valueAreaLow)+' to '+price(p.valueAreaHigh)],
+ ['Latest close',price(p.lastClose)],
+ ['Estimated VWAP',price(p.vwap)],
+ ['Total volume',fmt(p.totalVolume)]
+ ];
+ for(const [name,value] of stats){
+  const box=document.createElement('div');box.className='stat';
+  const a=document.createElement('span'),b=document.createElement('strong');
+  a.textContent=name;b.textContent=value;box.append(a,b);$('summary').append(box);
+ }
+ $('details').textContent=p.candleCount
+  ? p.candleCount+' candles from '+new Date(p.firstOpenTime).toISOString()+' to '+new Date(p.lastCloseTime).toISOString()+
+    (p.lastCloseLocation?'. Latest close is '+p.lastCloseLocation+' the value area, which contains '+fmt(p.actualValueAreaPercent)+'% of volume.':'. No volume was recorded.')
+  : 'No candles were returned for this period.';
+ $('rows').replaceChildren();
+ const max=Math.max(0,...p.bins.map(b=>b.volume));
+ for(const b of [...p.bins].reverse()){
+  const tr=document.createElement('tr');
+  if(b.inValueArea)tr.classList.add('value');
+  if(p.pointOfControl!==null&&b.midpoint===p.pointOfControl)tr.classList.add('poc');
+  for(const value of [price(b.low)+' to '+price(b.high),fmt(b.volume),fmt(b.sharePercent)+'%']){
+   const td=document.createElement('td');td.textContent=value;tr.append(td);
+  }
+  const td=document.createElement('td');td.className='barcell';
+  const bar=document.createElement('div');bar.className='bar';bar.style.width=(max>0?b.volume/max*100:0)+'%';
+  const description='Rising candles: '+fmt(b.risingCandleVolume)+'; falling candles: '+fmt(b.fallingCandleVolume)+'; unchanged candles: '+fmt(b.flatCandleVolume);
+  bar.title=description;bar.setAttribute('role','img');bar.setAttribute('aria-label',description);
+  for(const [cls,val] of [['rising',b.risingCandleVolume],['falling',b.fallingCandleVolume],['flat',b.flatCandleVolume]]){
+   const part=document.createElement('span');part.className=cls;part.style.width=(b.volume>0?val/b.volume*100:0)+'%';bar.append(part);
+  }
+  td.append(bar);tr.append(td);
+  const n=document.createElement('td');n.textContent=fmt(b.estimatedNotional);tr.append(n);
+  $('rows').append(tr);
+ }
+ $('content').hidden=false;
+}
+async function load(q){
+ if(controller)controller.abort();
+ controller=new AbortController();
+ const id=++sequence;
+ currentQuery=q;
+ const page=new URLSearchParams(q);
+ if($('refresh').value!=='0')page.set('refresh',$('refresh').value);
+ history.replaceState(null,'','/volume-profile?'+page);
+ $('status').className='';
+ $('status').textContent='Loading volume profile…';
+ try{
+  const r=await fetch('/api/volume-profile?'+q,{signal:controller.signal});
+  const d=await r.json();
+  if(!r.ok)throw new Error(d.error||'Unable to load volume profile.');
+  if(id!==sequence)return;
+  render(d,q);
+  $('status').textContent='Updated '+new Date().toLocaleTimeString('en-GB')+'.';
+ }catch(e){
+  if(id!==sequence||e.name==='AbortError')return;
+  $('status').className='error';
+  $('status').textContent=e.message+($('content').hidden?'':' The previous profile is still displayed.');
+ }
+}
+function schedule(){
+ clearInterval(timer);
+ const seconds=Number($('refresh').value);
+ if(seconds>0)timer=setInterval(()=>{if(currentQuery&&!document.hidden)load(currentQuery);},seconds*1000);
+ if(currentQuery){
+  const page=new URLSearchParams(currentQuery);
+  if(seconds>0)page.set('refresh',String(seconds));
+  history.replaceState(null,'','/volume-profile?'+page);
+ }
+}
+$('form').addEventListener('submit',e=>{
+ e.preventDefault();
+ const q=new URLSearchParams();
+ for(const f of fields)q.set(f,$(f).value.trim());
+ load(q);
+});
+$('refresh').addEventListener('change',schedule);
+const q=new URLSearchParams();
+for(const f of fields)if(initial.has(f))q.set(f,initial.get(f));
+load(q);
+schedule();
+})();
+</script>
+</body>
+</html>

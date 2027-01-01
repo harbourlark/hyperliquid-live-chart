@@ -239,6 +239,7 @@
       <span id="indicator-values" class="market-label"></span>
       <div class="exports">
         <a id="compare-link" href="/compare" style="color:#79b8ff;align-self:center">Compare markets</a>
+        <a id="volume-profile-link" href="/volume-profile" style="color:#79b8ff;align-self:center">Volume profile</a>
         <button id="export-candles" type="button" disabled>Candles CSV</button>
         <button id="export-trades" type="button" disabled>Trades CSV</button>
       </div>
@@ -887,6 +888,9 @@
       document.getElementById('compare-link').addEventListener('click', (event) => {
         const second = currentCoin === 'BTC' ? 'ETH' : 'BTC';
         event.currentTarget.href = '/compare?' + new URLSearchParams({ coins: currentCoin + ',' + second, interval: currentInterval });
+      });
+      document.getElementById('volume-profile-link').addEventListener('click', (event) => {
+        event.currentTarget.href = '/volume-profile?' + new URLSearchParams({ coin: currentCoin, interval: currentInterval });
       });
       loadMarket(currentCoin, currentInterval);
     </script>

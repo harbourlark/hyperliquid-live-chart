@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { computeVolumeProfile, volumeProfileToCsv, type VolumeProfile } from './volume-profile.js';
 import { compareMarkets, comparisonToCsv, ComparisonError, type ComparisonMarket } from './compare.js';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -321,6 +322,9 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
   };
   const comparisonCache = new Map<string, { expires: number; value: Promise<ComparisonResponse> }>();
 
+  type ProfileCandles = { candles: Candle[]; startTime: number; endTime: number };
+  const profileCache = new Map<string, { expires: number; value: Promise<ProfileCandles> }>();
+
   return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -435,6 +439,81 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           return;
         }
         sendJson(res, 200, data);
+        return;
+      }
+
+      if (reqUrl.pathname === '/volume-profile') {
+        const body = await fs.readFile(path.resolve(__dirname, '../public/volume-profile.html'), 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(body);
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/volume-profile') {
+        const q = reqUrl.searchParams;
+        const format = parseFormat(q.get('format'));
+        const requested = (q.get('coin') ?? 'BTC').trim();
+        if (!/^[A-Za-z0-9_:@#/.-]{1,64}$/.test(requested)) {
+          throw new InvalidQueryError('coin must be a single market name, such as BTC or HYPE/USDC.');
+        }
+        const interval = parseInterval(q.get('interval') ?? '1h');
+        const integer = (name: string, fallback: number, min: number, max: number): number => {
+          const raw = q.get(name);
+          if (raw === null) return fallback;
+          const value = Number(raw);
+          if (!/^[0-9]+$/.test(raw) || !Number.isInteger(value) || value < min || value > max) {
+            throw new InvalidQueryError(name + ' must be an integer between ' + min + ' and ' + max + '.');
+          }
+          return value;
+        };
+        const bars = integer('bars', 200, 1, 1000);
+        const bins = integer('bins', 30, 5, 100);
+        const valueArea = integer('valueArea', 70, 1, 100);
+        const closedRaw = q.get('closed') ?? 'true';
+        if (closedRaw !== 'true' && closedRaw !== 'false') {
+          throw new InvalidQueryError('closed must be true or false.');
+        }
+        const closed = closedRaw === 'true';
+        const { coin, kind } = await resolveCoin(restClient, normaliseCoin(requested));
+        const key = JSON.stringify([coin, interval, bars, closed]);
+        const now = Date.now();
+        let entry = profileCache.get(key);
+        if (!entry || entry.expires <= now) {
+          const endTime = now;
+          const startTime = endTime - (bars + 1) * INTERVAL_MS[interval];
+          const value = (async () => {
+            const raw = await restClient.getCandles({ coin, interval, startTime, endTime });
+            const unique = new Map<number, Candle>();
+            for (const candle of raw) {
+              if (candle.t >= startTime && candle.t <= endTime && (!closed || candle.T < endTime)) {
+                unique.set(candle.t, candle);
+              }
+            }
+            return {
+              candles: [...unique.values()].sort((a, b) => a.t - b.t).slice(-bars),
+              startTime, endTime,
+            };
+          })();
+          entry = { expires: now + 15_000, value };
+          profileCache.delete(key);
+          profileCache.set(key, entry);
+          while (profileCache.size > 30) {
+            const first = profileCache.keys().next().value;
+            if (first === undefined) break;
+            profileCache.delete(first);
+          }
+          const created = entry;
+          void value.catch(() => {
+            if (profileCache.get(key) === created) profileCache.delete(key);
+          });
+        }
+        const data = await entry.value;
+        const profile: VolumeProfile = computeVolumeProfile(data.candles, { bins, valueAreaPercent: valueArea });
+        if (format === 'csv') {
+          sendCsv(res, coin, interval + '-volume-profile', volumeProfileToCsv(profile));
+          return;
+        }
+        sendJson(res, 200, { coin, requestedCoin: requested, kind, interval, bars, closed, testnet, profile });
         return;
       }
 

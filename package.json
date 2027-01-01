@@ -27,6 +27,10 @@
       "types": "./dist/compare.d.ts",
       "import": "./dist/compare.js"
     },
+    "./volume-profile": {
+      "types": "./dist/volume-profile.d.ts",
+      "import": "./dist/volume-profile.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

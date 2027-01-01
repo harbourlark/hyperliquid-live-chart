@@ -65,3 +65,11 @@ export {
   type ComparisonSeries,
   type MarketComparison,
 } from './compare.js';
+
+export {
+  computeVolumeProfile,
+  volumeProfileToCsv,
+  type VolumeProfile,
+  type VolumeProfileBin,
+  type VolumeProfileOptions,
+} from './volume-profile.js';

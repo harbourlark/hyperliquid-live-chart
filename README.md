@@ -165,6 +165,42 @@ console.log(compareMarkets(markets, 3600000));
 
 See [Siebly](https://siebly.com/) and the [Hyperliquid SDK documentation](https://docs.siebly.com/hyperliquid/) for the underlying data clients.
 
+## Volume profile
+
+Open [Hyperliquid volume profile](http://127.0.0.1:3080/volume-profile?coin=BTC&interval=1h&bars=200) or select **Volume profile** in the main chart. The page supports perpetual, spot and HIP-3 markets, optional automatic refresh and CSV downloads.
+
+The profile distributes each candle's volume evenly between its low and high prices. It calculates the point of control (the price bin with the most volume), a contiguous value area, total volume, estimated notional and VWAP. Colours distinguish rising, falling and unchanged candles; they do not distinguish buying and selling.
+
+```bash
+curl 'http://127.0.0.1:3080/api/volume-profile?coin=ETH&interval=4h&bars=200&bins=30&valueArea=70'
+curl -OJ 'http://127.0.0.1:3080/api/volume-profile?coin=HYPE/USDC&interval=1d&format=csv'
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `coin` | `BTC` | Perpetual, spot or HIP-3 market |
+| `interval` | `1h` | Any supported candle interval |
+| `bars` | 200 | Most recent candles, 1 to 1000 |
+| `bins` | 30 | Price bins, 5 to 100; a constant price produces one bin |
+| `valueArea` | 70 | Target percentage of volume in the value area, 1 to 100 |
+| `closed` | `true` | Use only closed candles; `false` includes the current candle |
+| `format` | `json` | `json` or `csv` |
+
+Candle responses are cached for 15 seconds. Changing only the number of price bins or the value area percentage reuses the cached candles.
+
+Calculate the same profile from your own SDK data with the offline function:
+
+```typescript
+import { computeVolumeProfile } from 'hyperliquid-live-chart/volume-profile';
+import type { Candle } from '@siebly/hyperliquid-api';
+
+export function profile(candles: Candle[]) {
+  return computeVolumeProfile(candles, { bins: 30, valueAreaPercent: 70 });
+}
+```
+
+Data comes from [@siebly/hyperliquid-api](https://docs.siebly.com/hyperliquid/). See [Siebly](https://siebly.com/) for more exchange SDKs.
+
 ## Coin names
 
 Every `coin` value is cleaned and then resolved to the canonical Hyperliquid name with the SDK `nameToCoin()`. Responses include the canonical `coin`, the cleaned `requestedCoin`, and the market `kind` (`perp`, `spot`, `hip3` or `outcome`).
@@ -411,6 +447,10 @@ data: {"coin":"PURR/USDC","requestedCoin":"PURR/USDC","kind":"spot","interval":"
 event: ctx
 data: {"coin":"PURR/USDC","markPx":"0.075208","oraclePx":null,"funding":null,"openInterest":null,"dayNtlVlm":"253660.1389810001"}
 ```
+
+### `GET /api/volume-profile`
+
+Returns an estimated volume profile as JSON or CSV. See [Volume profile](#volume-profile) for parameters. The corresponding browser page is `GET /volume-profile`.
 
 ### Errors
 
