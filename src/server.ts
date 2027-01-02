@@ -11,6 +11,7 @@ import {
   type AccountChartClient,
 } from './account.js';
 import { computeVolumeProfile, volumeProfileToCsv, type VolumeProfile } from './volume-profile.js';
+import { buildMarketHeatmap, marketHeatmapToCsv, MarketHeatmapError, validateHeatmapOptions, type HeatmapSort } from './heatmap.js';
 import { compareMarkets, comparisonToCsv, ComparisonError, type ComparisonMarket } from './compare.js';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -335,6 +336,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
   const profileCache = new Map<string, { expires: number; value: Promise<ProfileCandles> }>();
 
   const accountCache = new Map<string, { expires: number; value: Promise<AccountChart> }>();
+  const heatmapCache = new Map<string, { expires: number; value: Promise<{ data: PerpMetaAndAssetContexts; fetchedAt: string }> }>();
 
   return http.createServer(async (req, res) => {
     try {
@@ -592,6 +594,55 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           return;
         }
         sendJson(res, 200, { ...data, requestedCoin: requested, testnet });
+        return;
+      }
+
+      if (reqUrl.pathname === '/heatmap') {
+        const body = await fs.readFile(path.resolve(__dirname, '../public/heatmap.html'), 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(body);
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/heatmap') {
+        const q = reqUrl.searchParams;
+        const format = parseFormat(q.get('format'));
+        const number = (name: string, fallback: number): number => {
+          const raw = q.get(name);
+          if (raw === null) return fallback;
+          if (!/^(?:[0-9]+(?:[.][0-9]+)?)$/.test(raw)) throw new InvalidQueryError(name + ' must be a non-negative number.');
+          return Number(raw);
+        };
+        const options = validateHeatmapOptions({
+          dex: q.get('dex') ?? '',
+          sort: (q.get('sort') ?? 'volume') as HeatmapSort,
+          limit: number('limit', 100),
+          minVolume: number('minVolume', 0),
+        });
+        let entry = heatmapCache.get(options.dex);
+        if (!entry || entry.expires <= Date.now()) {
+          const value = restClient.getPerpAssetContexts(options.dex ? { dex: options.dex } : undefined)
+            .then(data => ({ data, fetchedAt: new Date().toISOString() }));
+          entry = { expires: Date.now() + 10_000, value };
+          heatmapCache.delete(options.dex);
+          heatmapCache.set(options.dex, entry);
+          while (heatmapCache.size > 30) {
+            const first = heatmapCache.keys().next().value;
+            if (first === undefined) break;
+            heatmapCache.delete(first);
+          }
+          const created = entry;
+          void value.catch(() => {
+            if (heatmapCache.get(options.dex) === created) heatmapCache.delete(options.dex);
+          });
+        }
+        const { data, fetchedAt } = await entry.value;
+        const heatmap = buildMarketHeatmap(data, options, fetchedAt);
+        if (format === 'csv') {
+          sendCsv(res, options.dex || 'perps', 'heatmap', marketHeatmapToCsv(heatmap));
+          return;
+        }
+        sendJson(res, 200, { ...heatmap, testnet });
         return;
       }
 
@@ -879,7 +930,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError || err instanceof ComparisonError || err instanceof AccountChartError) {
+      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError || err instanceof ComparisonError || err instanceof AccountChartError || err instanceof MarketHeatmapError) {
         sendJson(res, 400, { error: err.message });
         return;
       }

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hyperliquid perpetual market heatmap</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background:#10151c; color:#e7edf4; }
+body { margin:0 auto; max-width:1400px; padding:20px; }
+header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+h1 { font-size:24px; margin:0; }
+a { color:#8bc1ff; }
+form { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin:20px 0 12px; }
+label { display:grid; gap:4px; font-size:13px; color:#c4ced9; }
+input,select,button { background:#1b2531; color:#e7edf4; border:1px solid #435163; border-radius:4px; padding:7px; font:inherit; }
+button { cursor:pointer; }
+input { width:130px; }
+#summary,#status { font-size:14px; color:#c4ced9; }
+#heatmap { position:relative; width:100%; height:max(480px,68vh); background:#10151c; }
+.tile { position:absolute; box-sizing:border-box; overflow:hidden; border:1px solid #10151c; color:#fff; text-decoration:none; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:2px; line-height:1.2; font-size:12px; }
+.tile:hover,.tile:focus-visible { outline:2px solid #fff; outline-offset:-2px; z-index:1; }
+.tile strong { font-size:14px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tile.small { font-size:0; }
+footer { margin-top:16px; font-size:13px; color:#c4ced9; }
+</style>
+</head>
+<body>
+<header><h1>Hyperliquid perpetual market heatmap</h1><a href="/">Open chart</a></header>
+<form id="controls">
+<label>HIP-3 DEX (optional)<input id="dex" placeholder="Default DEX" maxlength="32" pattern="[a-z0-9][a-z0-9_-]*"></label>
+<label>Sort and select by<select id="sort">
+<option value="volume">24h volume</option><option value="openInterest">Open interest</option>
+<option value="gainers">Largest gains</option><option value="losers">Largest losses</option>
+<option value="funding">Highest funding</option><option value="lowestFunding">Lowest funding</option>
+</select></label>
+<label>Tile size<select id="size"><option value="volume24h">24h volume</option><option value="openInterestNotional">Open interest</option><option value="equal">Equal</option></select></label>
+<label>Colour<select id="colour"><option value="changePercent">24h price change</option><option value="fundingAprPct">Funding APR</option></select></label>
+<label>Markets<input id="limit" type="number" min="1" max="500" value="60" required></label>
+<label>Minimum 24h volume<input id="minVolume" type="number" min="0" step="any" value="0" required></label>
+<button type="submit">Apply</button>
+<label><span>Auto-refresh every 15 seconds</span><input id="auto" type="checkbox" checked style="width:auto"></label>
+<a id="csv" href="/api/heatmap?format=csv">Download CSV</a>
+</form>
+<p id="summary"></p>
+<div id="heatmap" aria-label="Market heatmap"></div>
+<p id="status" role="status">Loading markets...</p>
+<footer id="legend"></footer>
+<footer>Select a market to open its chart. Summary counts cover all markets matching the volume filter. HIP-3 values are in that DEX's collateral currency. Data: <a href="https://docs.siebly.com/hyperliquid/">@siebly/hyperliquid-api</a>.</footer>
+<script>
+(() => {
+ const $ = id => document.getElementById(id);
+ const fields = ['dex','sort','size','colour','limit','minVolume'];
+ const initial = new URLSearchParams(location.search);
+ for (const id of fields) if (initial.has(id)) $(id).value = initial.get(id);
+ let data = null, sequence = 0, applied = null;
+
+ function params() {
+   const p = new URLSearchParams();
+   for (const id of ['dex','sort','limit','minVolume']) {
+     const v = $(id).value.trim();
+     if (v !== '') p.set(id,v);
+   }
+   return p;
+ }
+ function colour(v, mode) {
+   if (v === null) return '#343a43';
+   const scale = mode === 'fundingAprPct' ? 50 : 5;
+   const t = Math.min(1, Math.abs(v) / scale);
+   const a = [48,55,65], b = v >= 0 ? [17,112,75] : [159,42,55];
+   return 'rgb(' + a.map((x,i) => Math.round(x+(b[i]-x)*t)).join(',') + ')';
+ }
+ function layout(items, x, y, w, h, out) {
+   if (!items.length) return;
+   if (items.length === 1) { out.push({item:items[0],x,y,w,h}); return; }
+   const total = items.reduce((s,i) => s+i.weight,0);
+   let left = items[0].weight, split = 1;
+   while (split < items.length-1 && Math.abs(left+items[split].weight-total/2) < Math.abs(left-total/2)) {
+     left += items[split].weight; split++;
+   }
+   const ratio = left/total;
+   if (w >= h) {
+     layout(items.slice(0,split),x,y,w*ratio,h,out);
+     layout(items.slice(split),x+w*ratio,y,w*(1-ratio),h,out);
+   } else {
+     layout(items.slice(0,split),x,y,w,h*ratio,out);
+     layout(items.slice(split),x,y+w*ratio,w,h*(1-ratio),out);
+   }
+ }
+ const fmt = v => v === null ? 'unavailable' : new Intl.NumberFormat('en-GB',{maximumFractionDigits:2}).format(v);
+ const signed = v => v === null ? 'n/a' : (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+ function render() {
+   if (!data) return;
+   const root = $('heatmap');
+   const size = $('size').value, mode = $('colour').value;
+   const items = data.markets.map(m => ({m,weight:size === 'equal' ? 1 : Math.max(0,m[size] ?? 0)}))
+     .filter(i => i.weight > 0).sort((a,b) => b.weight-a.weight);
+   const rects = [];
+   layout(items,0,0,root.clientWidth,root.clientHeight,rects);
+   const fragment = document.createDocumentFragment();
+   for (const r of rects) {
+     const m = r.item.m, a = document.createElement('a');
+     a.className = 'tile' + (r.w < 38 || r.h < 30 ? ' small' : '');
+     a.href = '/?' + new URLSearchParams({coin:m.coin});
+     a.style.left=r.x+'px'; a.style.top=r.y+'px'; a.style.width=r.w+'px'; a.style.height=r.h+'px';
+     a.style.background=colour(m[mode],mode);
+     const detail = m.coin + ': mark ' + (m.markPrice ?? 'unavailable') + ', 24h change ' + signed(m.changePercent) +
+       ', 24h volume ' + fmt(m.volume24h) + ', open interest ' + fmt(m.openInterestNotional) + ', funding APR ' + signed(m.fundingAprPct);
+     a.title=detail; a.setAttribute('aria-label',detail);
+     const name=document.createElement('strong'); name.textContent=m.coin;
+     const value=document.createElement('span'); value.textContent=signed(m[mode]);
+     a.append(name,value); fragment.append(a);
+   }
+   root.replaceChildren(fragment);
+   const s=data.summary;
+   $('summary').textContent=s.advancing+' advancing, '+s.declining+' declining, '+s.unchanged+' unchanged. 24h volume: '+
+     fmt(s.totalVolume24h)+'. Open interest: '+fmt(s.totalOpenInterestNotional)+'.';
+   $('legend').textContent=mode === 'changePercent'
+     ? 'Green: rising price. Red: falling price. Full colour at +5% or -5%. Grey: unavailable.'
+     : 'Green: positive funding. Red: negative funding. Full colour at +50% or -50% APR. Grey: unavailable.';
+   data.hidden = data.markets.length-items.length;
+ }
+ async function load() {
+   if (!applied) return;
+   const ticket=++sequence;
+   try {
+     const res=await fetch('/api/heatmap?'+applied);
+     const body=await res.json();
+     if (!res.ok) throw new Error(body.error || 'Request failed ('+res.status+')');
+     if (ticket !== sequence) return;
+     data=body; render();
+     $('status').textContent='Showing '+data.markets.length+' of '+data.matched+' matching markets' +
+       (data.hidden ? ' ('+data.hidden+' with zero or unavailable tile size are included in CSV)' : '') +
+       '. Updated '+new Date(data.fetchedAt).toUTCString()+'.';
+   } catch(e) {
+     if(ticket === sequence) $('status').textContent='Could not load markets: '+e.message;
+   }
+ }
+ function apply() {
+   applied=params();
+   const url=new URLSearchParams(applied);
+   url.set('size',$('size').value); url.set('colour',$('colour').value);
+   history.replaceState(null,'','/heatmap?'+url);
+   $('csv').href='/api/heatmap?'+applied+'&format=csv';
+   load();
+ }
+ $('controls').addEventListener('submit',e=>{e.preventDefault();apply();});
+ for(const id of ['size','colour']) $(id).addEventListener('change',()=>{
+   render();
+   const url=new URLSearchParams(applied || params());
+   url.set('size',$('size').value); url.set('colour',$('colour').value);
+   history.replaceState(null,'','/heatmap?'+url);
+   if(data) $('status').textContent='Showing '+data.markets.length+' of '+data.matched+' matching markets' +
+     (data.hidden ? ' ('+data.hidden+' with zero or unavailable tile size are included in CSV)' : '') +
+     '. Updated '+new Date(data.fetchedAt).toUTCString()+'.';
+ });
+ new ResizeObserver(render).observe($('heatmap'));
+ setInterval(()=>{if($('auto').checked && !document.hidden) load();},15000);
+ apply();
+})();
+</script>
+</body>
+</html>

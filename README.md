@@ -251,6 +251,36 @@ if (kind === 'perp' || kind === 'hip3' || kind === 'spot') {
 
 See `examples/account-chart.mjs` for a runnable example. Data comes from [`@siebly/hyperliquid-api`](https://docs.siebly.com/hyperliquid/). Visit [Siebly](https://siebly.io/) for the other exchange SDKs.
 
+## Perpetual market heatmap
+
+Open [Hyperliquid market heatmap](http://127.0.0.1:3080/heatmap) or select **Market heatmap** on the main chart. The page displays active perpetual markets as a treemap. Tile area represents 24-hour volume or open interest, or all tiles can have equal area. Colour represents the change from the previous day's price to the current mark price, or annualised funding. Select a tile to open that market's chart. The page refreshes every 15 seconds unless auto-refresh is disabled.
+
+```bash
+curl 'http://127.0.0.1:3080/api/heatmap?sort=volume&limit=60&minVolume=100000'
+curl -OJ 'http://127.0.0.1:3080/api/heatmap?dex=xyz&sort=openInterest&format=csv'
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `dex` | Default DEX | Lower-case HIP-3 DEX name, such as `xyz` |
+| `sort` | `volume` | `volume`, `openInterest`, `gainers`, `losers`, `funding` or `lowestFunding` |
+| `limit` | `100` | Number of markets returned, 1 to 500 |
+| `minVolume` | `0` | Minimum 24-hour notional volume |
+| `format` | `json` | `json` or `csv` |
+
+Delisted markets are excluded. The JSON summary counts advancing, declining and unchanged markets and sums volume and open interest across all markets matching `minVolume`, before applying `limit`. Open interest notional is the open interest multiplied by the mark price. Funding APR is the current hourly rate multiplied by 8,760. Values are in the DEX's collateral currency, identified by `collateralToken`. The server caches market data for 10 seconds per DEX.
+
+```typescript
+import { RestClient } from '@siebly/hyperliquid-api';
+import { loadMarketHeatmap, marketHeatmapToCsv } from 'hyperliquid-live-chart/heatmap';
+
+const heatmap = await loadMarketHeatmap(new RestClient({}), { sort: 'gainers', limit: 20 });
+console.table(heatmap.markets);
+console.log(marketHeatmapToCsv(heatmap));
+```
+
+Data comes from [`@siebly/hyperliquid-api`](https://docs.siebly.com/hyperliquid/). See [siebly.io](https://siebly.io) and [siebly.com](https://siebly.com) for other exchange SDKs.
+
 ## Coin names
 
 Every `coin` value is cleaned and then resolved to the canonical Hyperliquid name with the SDK `nameToCoin()`. Responses include the canonical `coin`, the cleaned `requestedCoin`, and the market `kind` (`perp`, `spot`, `hip3` or `outcome`).

@@ -35,6 +35,10 @@
       "types": "./dist/account.d.ts",
       "import": "./dist/account.js"
     },
+    "./heatmap": {
+      "types": "./dist/heatmap.d.ts",
+      "import": "./dist/heatmap.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
