@@ -35,6 +35,8 @@ Page URL parameters: `coin` (default BTC), `interval` (default 1m) and `indicato
 - `GET /`: chart UI
 - `GET /compare`: multi-market comparison page
 - `GET /api/compare?coins=&interval=&bars=&closed=&format=`: aligned normalised prices, drawdown, volatility, correlation and beta for 2 to 6 markets
+- `GET /account`: public account chart
+- `GET /api/account?user=&coin=&interval=&bars=&format=`: public account fills, current position or spot balances, open orders and funding; `format=csv` downloads fills
 - `GET /api/health`: `{ ok, testnet }`
 - `GET /api/candles?coin=&interval=&bars=&format=`: `{ coin, requestedCoin, kind, interval, testnet, candles }`; `format=csv` downloads candles and indicators
 - `GET /api/indicators?coin=&interval=&bars=`: EMA 20 and 50, Bollinger Bands 20, Wilder's RSI 14 and VWAP

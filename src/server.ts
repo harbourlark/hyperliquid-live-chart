@@ -1,6 +1,15 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import {
+  AccountChartError,
+  accountFillsToCsv,
+  isAccountChartClient,
+  loadAccountChart,
+  normaliseAccountAddress,
+  type AccountChart,
+  type AccountChartClient,
+} from './account.js';
 import { computeVolumeProfile, volumeProfileToCsv, type VolumeProfile } from './volume-profile.js';
 import { compareMarkets, comparisonToCsv, ComparisonError, type ComparisonMarket } from './compare.js';
 import { realpathSync } from 'node:fs';
@@ -266,7 +275,7 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(body);
 }
 
-export interface LiveChartRestClient {
+export interface LiveChartRestClient extends Partial<Omit<AccountChartClient, 'getCandles'>> {
   getCandles(params: GetCandlesRequest): Promise<Candle[]>;
   getOrderBook(params: GetOrderBookRequest): Promise<OrderBookResponse | null>;
   getPerpAssetContexts(params?: { dex?: string }): Promise<PerpMetaAndAssetContexts>;
@@ -324,6 +333,8 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
   type ProfileCandles = { candles: Candle[]; startTime: number; endTime: number };
   const profileCache = new Map<string, { expires: number; value: Promise<ProfileCandles> }>();
+
+  const accountCache = new Map<string, { expires: number; value: Promise<AccountChart> }>();
 
   return http.createServer(async (req, res) => {
     try {
@@ -514,6 +525,73 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           return;
         }
         sendJson(res, 200, { coin, requestedCoin: requested, kind, interval, bars, closed, testnet, profile });
+        return;
+      }
+
+      if (reqUrl.pathname === '/account') {
+        const body = await fs.readFile(path.resolve(__dirname, '../public/account.html'), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Referrer-Policy': 'no-referrer',
+        });
+        res.end(body);
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/account') {
+        const q = reqUrl.searchParams;
+        for (const name of ['user', 'coin', 'interval', 'bars', 'format']) {
+          if (q.getAll(name).length > 1) throw new InvalidQueryError(name + ' must be specified only once.');
+        }
+        const user = normaliseAccountAddress(q.get('user'));
+        const format = parseFormat(q.get('format'));
+        const requested = (q.get('coin') ?? 'BTC').trim();
+        if (!/^[A-Za-z0-9_:@#/.-]{1,64}$/.test(requested)) {
+          throw new InvalidQueryError('coin must be a single market name, such as BTC or HYPE/USDC.');
+        }
+        const interval = parseInterval(q.get('interval') ?? '1h');
+        const barsRaw = q.get('bars') ?? '200';
+        const bars = Number(barsRaw);
+        if (!/^[0-9]+$/.test(barsRaw) || !Number.isInteger(bars) || bars < 1 || bars > 500) {
+          throw new InvalidQueryError('bars must be an integer between 1 and 500.');
+        }
+        if (!isAccountChartClient(restClient)) {
+          sendJson(res, 501, { error: 'The configured REST client does not support account charts.' });
+          return;
+        }
+        const { coin, kind } = await resolveCoin(restClient, normaliseCoin(requested));
+        if (kind === 'outcome' || coin.startsWith('#')) {
+          throw new InvalidQueryError('Account charts support perpetual, HIP-3 and spot markets.');
+        }
+        const marketKind = kind ?? (coin.startsWith('@') || coin.includes('/') ? 'spot' : coin.includes(':') ? 'hip3' : 'perp');
+        const key = JSON.stringify([user, coin, marketKind, interval, bars]);
+        const now = Date.now();
+        let entry = accountCache.get(key);
+        if (!entry || entry.expires <= now) {
+          const value = loadAccountChart(restClient, {
+            user, coin, kind: marketKind, interval,
+            intervalMs: INTERVAL_MS[interval], bars, endTime: now,
+          });
+          entry = { expires: now + 15_000, value };
+          accountCache.delete(key);
+          accountCache.set(key, entry);
+          while (accountCache.size > 30) {
+            const first = accountCache.keys().next().value;
+            if (first === undefined) break;
+            accountCache.delete(first);
+          }
+          const created = entry;
+          void value.catch(() => {
+            if (accountCache.get(key) === created) accountCache.delete(key);
+          });
+        }
+        const data = await entry.value;
+        if (format === 'csv') {
+          sendCsv(res, coin, interval + '-account-fills', accountFillsToCsv(data));
+          return;
+        }
+        sendJson(res, 200, { ...data, requestedCoin: requested, testnet });
         return;
       }
 
@@ -801,7 +879,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError || err instanceof ComparisonError) {
+      if (err instanceof UnknownCoinError || err instanceof InvalidIntervalError || err instanceof InvalidQueryError || err instanceof ComparisonError || err instanceof AccountChartError) {
         sendJson(res, 400, { error: err.message });
         return;
       }

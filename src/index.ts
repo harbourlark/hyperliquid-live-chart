@@ -73,3 +73,20 @@ export {
   type VolumeProfileBin,
   type VolumeProfileOptions,
 } from './volume-profile.js';
+
+export {
+  AccountChartError,
+  accountFillsToCsv,
+  isAccountChartClient,
+  loadAccountChart,
+  normaliseAccountAddress,
+  type AccountCandle,
+  type AccountChart,
+  type AccountChartClient,
+  type AccountChartOptions,
+  type AccountFill,
+  type AccountFundingPayment,
+  type AccountOrder,
+  type AccountPosition,
+  type AccountSpotBalance,
+} from './account.js';

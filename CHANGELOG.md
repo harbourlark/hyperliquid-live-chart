@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a read-only public account chart at `/account`, `/api/account` with JSON and CSV output, and the `hyperliquid-live-chart/account` library entry point. Shows fills, positions, spot balances, open orders and funding for perpetual, HIP-3 and spot markets.
+
 - Added a multi-market comparison page at `/compare`, `/api/compare` with JSON and CSV output, and the `hyperliquid-live-chart/compare` library entry point.
 
 

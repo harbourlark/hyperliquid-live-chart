@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Hyperliquid account chart</title>
+<style>
+:root {color-scheme:dark;font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1100px;padding:24px 16px}
+a{color:#79b8ff}
+h1{font-size:26px;margin:16px 0 8px}h2{font-size:18px;margin:0 0 14px}
+p{color:#aeb8c5;line-height:1.5}
+form,.actions,.summary{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+label{display:grid;gap:6px;font-size:13px;color:#c9d1d9}
+input,select,button{background:#161b22;color:#e6edf3;border:1px solid #3b4553;border-radius:6px;padding:9px 11px;font:inherit;max-width:100%}
+button{cursor:pointer}button.primary{background:#1f6feb;border-color:#1f6feb}
+section{background:#111821;border:1px solid #293442;border-radius:10px;padding:18px;margin-top:18px}
+.summary{align-items:stretch}
+.stat{flex:1 1 140px;background:#161f2b;padding:12px;border-radius:8px}
+.stat span{display:block;color:#aeb8c5;font-size:12px;margin-bottom:6px}
+.stat strong{font-size:19px}
+.table{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:right;white-space:nowrap}
+th,td{padding:6px 10px;border-bottom:1px solid #293442}
+th:first-child,td:first-child{text-align:left}
+.barcell{width:45%;min-width:140px}
+.bar{display:flex;height:15px;min-width:1px}
+#chart{display:block;width:100%;height:auto;touch-action:pan-y}
+#user{width:min(100%,440px);min-width:min(100%,260px)}
+#user-label{flex:1 1 300px}
+#user{width:100%}
+.buy{color:#3fb950;font-weight:600}.sell{color:#ff8585;font-weight:600}
+.entry{color:#f6c453}.liquidation{color:#ff78bc}.order{color:#79b8ff}
+.legend{display:flex;flex-wrap:wrap;gap:14px}
+.check{display:flex;align-items:center;gap:6px}
+#warning{color:#f6c453}
+#chart-detail{min-height:24px;overflow-wrap:anywhere}
+#address{overflow-wrap:anywhere}
+.stat{min-width:0}.stat strong{overflow-wrap:anywhere;font-size:18px}
+a.disabled{pointer-events:none;opacity:.5}
+</style>
+</head>
+<body>
+<nav><a id="back" href="/">Live chart</a> · <a href="/compare">Compare markets</a> · <a href="/volume-profile">Volume profile</a></nav>
+<h1>Hyperliquid account chart</h1>
+<p>View a public account's fills, position, open orders and funding payments. No wallet connection or API key is required.</p>
+<form id="form">
+<label id="user-label">Public account address<input id="user" type="text" required pattern="0x[0-9a-fA-F]{40}" maxlength="42" placeholder="0x..." autocomplete="off" spellcheck="false"></label>
+<label>Market<input id="coin" type="text" value="BTC" required maxlength="64" list="coins"><datalist id="coins"><option>BTC</option><option>ETH</option><option>SOL</option><option>HYPE</option><option>HYPE/USDC</option><option>xyz:TSLA</option></datalist></label>
+<label>Interval<select id="interval"></select></label>
+<label>Candles<input id="bars" type="number" min="1" max="500" step="1" value="200" required style="width:100px"></label>
+<label>Refresh<select id="refresh"><option value="0">Manual</option><option value="30">Every 30 seconds</option><option value="60">Every minute</option></select></label>
+<button class="primary" type="submit">Load account</button>
+</form>
+<p id="status" role="status" aria-live="polite">Enter a public account, subaccount or vault address to load its chart.</p>
+<div id="content" hidden>
+<p id="warning" role="status" hidden></p>
+<section>
+<div class="actions" style="justify-content:space-between;margin-bottom:14px">
+<h2 id="heading" style="margin:0"></h2>
+<div class="actions"><a id="csv" href="#">Fills CSV</a><button id="json" type="button">Download JSON</button></div>
+</div>
+<p id="address"></p>
+<div class="legend"><span class="buy">▲ Buy fills</span><span class="sell">▼ Sell fills</span><span class="entry">Entry price</span><span class="liquidation">Liquidation price</span><span class="order">Open orders</span></div>
+<svg id="chart" role="img" aria-label="Candlestick chart with account fills and position and order levels" viewBox="0 0 1000 440"></svg>
+<p id="chart-detail" aria-live="polite"></p>
+<label class="check"><input id="all-levels" type="checkbox">Expand the price scale to include all position and order levels</label>
+</section>
+<section>
+<h2>Fill and funding summary</h2>
+<div class="summary" id="summary"></div>
+<p id="details"></p>
+</section>
+<section id="position-section">
+<h2 id="position-heading">Current position</h2>
+<div class="summary" id="position"></div>
+</section>
+<section>
+<h2>Current open orders</h2>
+<div class="table"><table><thead><tr><th scope="col">Order ID</th><th scope="col">Side</th><th scope="col">Type</th><th scope="col">Limit price</th><th scope="col">Trigger price</th><th scope="col">Remaining size</th><th scope="col">Reduce only</th></tr></thead><tbody id="orders"></tbody></table></div>
+</section>
+<section>
+<h2>Fills</h2>
+<div class="actions" style="margin-bottom:12px"><label>Show<select id="fill-side"><option value="all">All fills</option><option value="buy">Buys</option><option value="sell">Sells</option></select></label></div>
+<div class="table"><table><thead><tr><th scope="col">Time (UK)</th><th scope="col">Side</th><th scope="col">Direction</th><th scope="col">Price</th><th scope="col">Size</th><th scope="col">Notional</th><th scope="col">Closed PnL</th><th scope="col">Order ID</th></tr></thead><tbody id="fills"></tbody></table></div>
+<p><button id="more-fills" type="button" hidden>Show more fills</button></p>
+</section>
+<section id="funding-section">
+<h2>Funding payments</h2>
+<p>Positive payments were received by the account; negative payments were paid.</p>
+<div class="table"><table><thead><tr><th scope="col">Time (UK)</th><th scope="col">Payment</th><th scope="col">Funding rate</th><th scope="col">Position size</th></tr></thead><tbody id="funding"></tbody></table></div>
+<p><button id="more-funding" type="button" hidden>Show more payments</button></p>
+</section>
+</div>
+<section>
+<h2>Chart period and history limits</h2>
+<p>Fills and funding payments cover the period shown by the chart, including the current candle. The position, spot balances and open orders are current snapshots. Closed PnL is the value reported for each fill and does not deduct transaction costs or add funding payments. Hyperliquid provides only the 10,000 most recent fills for an account; the page warns when it cannot retrieve the full selected period.</p>
+</section>
+<footer>Built with <a href="https://docs.siebly.com/hyperliquid/">@siebly/hyperliquid-api</a> by <a href="https://siebly.io/">Siebly</a>.</footer>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const fields = ['user','coin','interval','bars'];
+const intervals = ['1m','3m','5m','15m','30m','1h','2h','4h','8h','12h','1d','3d','1w','1M'];
+for (const i of intervals) { const o=document.createElement('option'); o.value=i; o.textContent=i; $('interval').append(o); }
+$('interval').value='1h';
+const initial=new URLSearchParams(location.search);
+for(const f of fields) if(initial.has(f)) $(f).value=initial.get(f);
+if(initial.has('refresh')) $('refresh').value=initial.get('refresh');
+let controller=null, sequence=0, timer=null, currentQuery=null, data=null, loading=false;
+let fillLimit=100, fundingLimit=100;
+const fmt=n=>n===null||n===undefined?'n/a':Number(n).toLocaleString('en-GB',{maximumFractionDigits:6});
+const price=n=>n===null||n===undefined?'n/a':Number(n).toLocaleString('en-GB',{maximumSignificantDigits:8});
+const time=t=>new Date(t).toLocaleString('en-GB',{timeZone:'Europe/London',year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+const label=d=>d.requestedCoin!==d.coin&&d.coin.startsWith('@')?d.requestedCoin:d.coin;
+const NS='http://www.w3.org/2000/svg';
+function svg(name,attrs={},text){
+ const el=document.createElementNS(NS,name);
+ for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
+ if(text!==undefined)el.textContent=text;
+ $('chart').append(el);
+ return el;
+}
+function cards(target,items){
+ $(target).replaceChildren();
+ for(const [name,value] of items){
+  const box=document.createElement('div');box.className='stat';
+  const a=document.createElement('span'),b=document.createElement('strong');
+  a.textContent=name;b.textContent=value;box.append(a,b);$(target).append(box);
+ }
+}
+function rows(target,items,columns,empty){
+ const body=$(target);body.replaceChildren();
+ for(const item of items){
+  const tr=document.createElement('tr');
+  for(const value of item){
+   const td=document.createElement('td');td.textContent=value;
+   if(value==='buy'||value==='sell')td.className=value;
+   tr.append(td);
+  }
+  body.append(tr);
+ }
+ if(!items.length){
+  const tr=document.createElement('tr'),td=document.createElement('td');
+  td.colSpan=columns;td.textContent=empty;tr.append(td);body.append(tr);
+ }
+}
+function levels(d){
+ const out=[];
+ if(d.position){
+  if(d.position.entryPrice!==null)out.push({value:d.position.entryPrice,name:'Entry',color:'#f6c453'});
+  if(d.position.liquidationPrice!==null)out.push({value:d.position.liquidationPrice,name:'Liquidation',color:'#ff78bc'});
+ }
+ for(const o of d.orders){
+  const value=o.isTrigger&&o.triggerPrice!==null?o.triggerPrice:o.limitPrice;
+  out.push({value,name:(o.isTrigger?'Trigger ':'Order ')+o.orderId,color:'#79b8ff'});
+ }
+ return out.filter(l=>Number.isFinite(l.value)&&l.value>0);
+}
+function draw(){
+ if(!data)return;
+ const d=data,chart=$('chart');chart.replaceChildren();
+ if(!d.candles.length){
+  svg('text',{x:500,y:220,fill:'#aeb8c5','text-anchor':'middle'},'No candles were returned for this period.');
+  $('chart-detail').textContent='';
+  return;
+ }
+ const all=levels(d);
+ let low=Math.min(...d.candles.map(c=>c.low)),high=Math.max(...d.candles.map(c=>c.high));
+ for(const f of d.fills)if(f.candleTime!==null){low=Math.min(low,f.price);high=Math.max(high,f.price);}
+ if($('all-levels').checked)for(const l of all){low=Math.min(low,l.value);high=Math.max(high,l.value);}
+ const pad=(high-low)*.06||Math.max(Math.abs(high)*.001,.00000001);
+ low-=pad;high+=pad;
+ const left=12,right=900,top=24,bottom=404;
+ const step=(right-left)/d.candles.length;
+ const x=i=>left+(i+.5)*step;
+ const y=p=>top+(high-p)/(high-low)*(bottom-top);
+ for(let i=0;i<=4;i++){
+  const p=low+(high-low)*i/4,yy=y(p);
+  svg('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#293442'});
+  svg('text',{x:right+8,y:yy+4,fill:'#aeb8c5','font-size':12},Number(p).toLocaleString('en-GB',{maximumSignificantDigits:6}));
+ }
+ const groups=new Map();
+ for(const f of d.fills){
+  if(f.candleTime===null)continue;
+  const key=f.candleTime+':'+f.side;
+  const g=groups.get(key)||{candleTime:f.candleTime,side:f.side,count:0,size:0,notional:0};
+  g.count++;g.size+=f.size;g.notional+=f.notional;groups.set(key,g);
+ }
+ d.candles.forEach((c,i)=>{
+  const color=c.close>=c.open?'#3fb950':'#f06565';
+  svg('line',{x1:x(i),x2:x(i),y1:y(c.high),y2:y(c.low),stroke:color,'stroke-width':1});
+  const width=Math.max(1,Math.min(14,step*.7));
+  svg('rect',{x:x(i)-width/2,y:Math.min(y(c.open),y(c.close)),width,height:Math.max(1,Math.abs(y(c.open)-y(c.close))),fill:color});
+ });
+ let levelIndex=0;
+for(const l of all){
+  if(l.value<low||l.value>high)continue;
+  const labelX=left+6+(levelIndex++%4)*220;
+  const line=svg('line',{x1:left,x2:right,y1:y(l.value),y2:y(l.value),stroke:l.color,'stroke-width':1.5,'stroke-dasharray':'6 4'});
+  const title=document.createElementNS(NS,'title');title.textContent=l.name+': '+price(l.value);line.append(title);
+  svg('text',{x:labelX,y:Math.max(14,y(l.value)-4),fill:l.color,'font-size':12},l.name+' '+price(l.value));
+ }
+ d.candles.forEach((c,i)=>{
+  for(const side of ['buy','sell']){
+   const g=groups.get(c.time+':'+side);
+   if(!g)continue;
+   const avg=g.size?g.notional/g.size:(c.open);
+   const cx=x(i),cy=y(avg);
+   const points=side==='buy'
+    ? [[cx,cy-7],[cx-7,cy+6],[cx+7,cy+6]]
+    : [[cx,cy+7],[cx-7,cy-6],[cx+7,cy-6]];
+   const marker=svg('polygon',{points:points.map(p=>p.join(',')).join(' '),fill:side==='buy'?'#58d6a9':'#ff4d6d',stroke:'#0d1117','stroke-width':1.5});
+   const title=document.createElementNS(NS,'title');title.textContent=g.count+' '+side+' fills, size '+fmt(g.size)+', average price '+price(avg);marker.append(title);
+  }
+ });
+ const ticks=[...new Set([0,Math.floor((d.candles.length-1)/2),d.candles.length-1])];
+ for(const i of ticks){
+  svg('text',{x:x(i),y:430,fill:'#aeb8c5','font-size':12,'text-anchor':i===0?'start':i===d.candles.length-1?'end':'middle'},
+   new Date(d.candles[i].time).toLocaleString('en-GB',{timeZone:'Europe/London',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:false}));
+ }
+ const outside=all.filter(l=>l.value<low||l.value>high).length;
+ $('chart-detail').textContent='Times are shown in UK time. '+(outside?outside+' position or order levels are outside the visible price scale. ':'')+'Select a candle to see its fills.';
+}
+$('chart').addEventListener('click',e=>{
+ if(!data||!data.candles.length)return;
+ const rect=$('chart').getBoundingClientRect();
+ const sx=(e.clientX-rect.left)/rect.width*1000;
+ const i=Math.max(0,Math.min(data.candles.length-1,Math.floor((sx-12)/888*data.candles.length)));
+ const c=data.candles[i],fills=data.fills.filter(f=>f.candleTime===c.time);
+ const buys=fills.filter(f=>f.side==='buy'),sells=fills.filter(f=>f.side==='sell');
+ const sum=a=>a.reduce((s,f)=>s+f.size,0);
+ $('chart-detail').textContent=time(c.time)+' UK · Open '+price(c.open)+' · High '+price(c.high)+' · Low '+price(c.low)+' · Close '+price(c.close)+
+ ' · '+buys.length+' buy fills ('+fmt(sum(buys))+') · '+sells.length+' sell fills ('+fmt(sum(sells))+')';
+});
+function renderFills(){
+ if(!data)return;
+ const filter=$('fill-side').value;
+ const fills=[...data.fills].reverse().filter(f=>filter==='all'||f.side===filter);
+ rows('fills',fills.slice(0,fillLimit).map(f=>[time(f.time),f.side,f.direction,price(f.price),fmt(f.size),fmt(f.notional),fmt(f.closedPnl),String(f.orderId)]),8,'No matching fills in this period.');
+ $('more-fills').hidden=fills.length<=fillLimit;
+}
+function renderFunding(){
+ if(!data)return;
+ rows('funding',[...data.funding].reverse().slice(0,fundingLimit).map(f=>[time(f.time),fmt(f.amount),price(f.fundingRate),fmt(f.positionSize)]),4,'No funding payments in this period.');
+ $('more-funding').hidden=data.funding.length<=fundingLimit;
+}
+function render(d,q){
+ data=d;fillLimit=100;fundingLimit=100;
+ $('heading').textContent=label(d)+' · '+d.interval+' · '+(d.testnet?'Testnet':'Mainnet');
+ document.title=label(d)+' account chart | Hyperliquid';
+ $('address').textContent='Account '+d.user;
+ $('csv').href='/api/account?'+new URLSearchParams([...q,['format','csv']]);
+ $('back').href='/?'+new URLSearchParams({coin:label(d),interval:d.interval});
+ const s=d.summary;
+ cards('summary',[
+ ['Fills',fmt(s.fillCount)],
+ ['Average buy price',price(s.averageBuyPrice)],
+ ['Average sell price',price(s.averageSellPrice)],
+ ['Bought',fmt(s.buySize)],
+ ['Sold',fmt(s.sellSize)],
+ ['Closed PnL',fmt(s.closedPnl)],
+ ...(d.kind==='spot'?[]:[['Net funding',fmt(s.netFunding)]])
+ ]);
+ $('details').textContent=time(d.startTime)+' to '+time(d.endTime)+' UK. Buy notional: '+fmt(s.buyNotional)+'. Sell notional: '+fmt(s.sellNotional)+'.';
+ const missing=[];
+ if(!d.history.fillsComplete)missing.push('fills');
+ if(!d.history.fundingComplete)missing.push('funding payments');
+ $('warning').hidden=!missing.length;
+ $('warning').textContent=missing.length?'Incomplete history for '+missing.join(' and ')+'. The displayed totals include only the records retrieved. Select a shorter period and try again.':'';
+ const p=d.position;
+ $('position-heading').textContent=d.kind==='spot'?'Current spot balances':'Current position';
+ if(d.kind==='spot'){
+  $('position').replaceChildren();
+  cards('position',d.spotBalances.flatMap(b=>[[b.token+' total',b.total],[b.token+' on hold',b.hold]]));
+ }else if(p){
+  cards('position',[
+   ['Position',p.side+' '+fmt(Math.abs(Number(p.size)))],
+   ['Entry price',price(p.entryPrice)],
+   ['Liquidation price',price(p.liquidationPrice)],
+   ['Position value',fmt(p.positionValue)],
+   ['Unrealised PnL',fmt(p.unrealisedPnl)],
+   ['Leverage',fmt(p.leverage)+'x '+p.marginMode],
+   ['Margin used',fmt(p.marginUsed)]
+  ]);
+ }else cards('position',[['Position','No open position']]);
+ rows('orders',d.orders.map(o=>[String(o.orderId),o.side,o.type,price(o.limitPrice),o.isTrigger?price(o.triggerPrice):'n/a',fmt(o.size),o.reduceOnly?'Yes':'No']),7,'No open orders for this market.');
+ $('funding-section').hidden=d.kind==='spot';
+ renderFills();renderFunding();draw();
+ $('content').hidden=false;
+}
+function updateUrl(){
+ if(!currentQuery)return;
+ const page=new URLSearchParams(currentQuery);
+ if($('refresh').value!=='0')page.set('refresh',$('refresh').value);
+ history.replaceState(null,'','/account?'+page);
+}
+async function load(q){
+ if(controller)controller.abort();
+ controller=new AbortController();
+ const id=++sequence;
+ currentQuery=q;loading=true;
+ updateUrl();
+ $('status').className='';
+ $('status').textContent='Loading account chart…';
+ try{
+  const r=await fetch('/api/account?'+q,{signal:controller.signal});
+  const d=await r.json();
+  if(!r.ok)throw new Error(d.error||'Unable to load account chart.');
+  if(id!==sequence)return;
+  render(d,q);
+  $('status').textContent='Updated '+time(d.endTime)+' UK.';
+ }catch(e){
+  if(id!==sequence||e.name==='AbortError')return;
+  $('status').className='error';
+  $('status').textContent=e.message+($('content').hidden?'':' The previous account chart is still displayed.');
+ }finally{
+  if(id===sequence)loading=false;
+ }
+}
+function schedule(){
+ clearInterval(timer);
+ const seconds=Number($('refresh').value);
+ if(seconds>0)timer=setInterval(()=>{if(currentQuery&&!document.hidden&&!loading)load(currentQuery);},seconds*1000);
+ updateUrl();
+}
+$('form').addEventListener('submit',e=>{
+ e.preventDefault();
+ const q=new URLSearchParams();
+ for(const f of fields)q.set(f,$(f).value.trim());
+ load(q);
+});
+$('refresh').addEventListener('change',schedule);
+$('all-levels').addEventListener('change',draw);
+$('fill-side').addEventListener('change',()=>{fillLimit=100;renderFills();});
+$('more-fills').addEventListener('click',()=>{fillLimit+=100;renderFills();});
+$('more-funding').addEventListener('click',()=>{fundingLimit+=100;renderFunding();});
+$('json').addEventListener('click',()=>{
+ if(!data)return;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'}));
+ const a=document.createElement('a');
+ a.href=url;a.download='hyperliquid-'+label(data).replace(/[^A-Za-z0-9_.-]/g,'_')+'-'+data.interval+'-account.json';
+ document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+if(initial.has('user')){
+ const q=new URLSearchParams();
+ for(const f of fields)if(initial.has(f))q.set(f,initial.get(f));
+ load(q);
+}
+schedule();
+})();
+</script>
+</body>
+</html>

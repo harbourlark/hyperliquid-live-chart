@@ -35,6 +35,7 @@ Browser (public/index.html, zero build step)
 
 - Live candlestick chart + volume histogram powered by Lightweight Charts v5
 - Real-time 10-level L2 order book ladder with top-of-book spread in bps
+- Public account chart with fills, positions, open orders, spot balances, funding payments and CSV or JSON exports
 - Live public trades with a minimum-value filter and buy/sell value totals
 - Optional EMA 20 and 50, Bollinger Bands, VWAP and RSI 14 indicators that update with live candles
 - CSV downloads for candles with indicators and for the filtered trade list
@@ -200,6 +201,55 @@ export function profile(candles: Candle[]) {
 ```
 
 Data comes from [@siebly/hyperliquid-api](https://docs.siebly.com/hyperliquid/). See [Siebly](https://siebly.com/) for more exchange SDKs.
+
+## Public account chart
+
+Open [Hyperliquid account chart](http://127.0.0.1:3080/account?coin=ETH&interval=1h&bars=200) or select **Account chart** in the main chart, then enter a public account, subaccount or vault address. The page plots buy and sell fills on candlesticks and marks the current perpetual position's entry and liquidation prices and open orders, including nested trigger orders. It supports default perpetuals, HIP-3 markets and spot pairs. Spot markets show the base and quote token balances.
+
+The server only reads public data and needs no wallet connection, private key or API key. The page adds the public address to its URL after loading, so anyone you share the URL with will see which account you viewed.
+
+```bash
+export HYPERLIQUID_ACCOUNT=0x1111111111111111111111111111111111111111
+curl -G 'http://127.0.0.1:3080/api/account' --data-urlencode "user=$HYPERLIQUID_ACCOUNT" -d coin=ETH -d interval=1h -d bars=200
+curl -OJ -G 'http://127.0.0.1:3080/api/account' --data-urlencode "user=$HYPERLIQUID_ACCOUNT" -d coin=xyz:TSLA -d format=csv
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `user` | Required | Public address: `0x` followed by 40 hexadecimal characters |
+| `coin` | `BTC` | Perpetual, spot or HIP-3 market |
+| `interval` | `1h` | Any supported candle interval |
+| `bars` | `200` | Most recent candles, 1 to 500, including the current candle |
+| `format` | `json` | `json` for the complete view or `csv` for fills |
+
+Fills and funding payments cover the period from the first displayed candle to the time of the request. The server caches each result for 15 seconds. Positions, balances and open orders are current snapshots. The summary includes volume-weighted average buy and sell prices, buy and sell notionals, closed PnL as reported by Hyperliquid, and net funding payments. Closed PnL does not deduct transaction costs or include funding.
+
+The server retrieves fills from newest to oldest, with up to five requests each for fills and funding. Each history request covers all markets, and the results are then filtered to the selected market. `history.fillsComplete` and `history.fundingComplete` are `false` if pagination stops before reaching the end of the returned history. Hyperliquid only provides the 10,000 most recent fills for an account, so older periods may omit fills even when pagination finishes. Use a shorter period for highly active accounts.
+
+Load the same data in TypeScript:
+
+```typescript
+import { RestClient } from '@siebly/hyperliquid-api';
+import { INTERVAL_MS, resolveCoin } from 'hyperliquid-live-chart';
+import { accountFillsToCsv, loadAccountChart } from 'hyperliquid-live-chart/account';
+
+const client = new RestClient({});
+const { coin, kind } = await resolveCoin(client, 'ETH');
+if (kind === 'perp' || kind === 'hip3' || kind === 'spot') {
+  const chart = await loadAccountChart(client, {
+    user: process.env.HYPERLIQUID_ACCOUNT ?? '',
+    coin,
+    kind,
+    interval: '1h',
+    intervalMs: INTERVAL_MS['1h'],
+    bars: 100,
+  });
+  console.log(chart.position, chart.summary);
+  console.log(accountFillsToCsv(chart));
+}
+```
+
+See `examples/account-chart.mjs` for a runnable example. Data comes from [`@siebly/hyperliquid-api`](https://docs.siebly.com/hyperliquid/). Visit [Siebly](https://siebly.io/) for the other exchange SDKs.
 
 ## Coin names
 
@@ -452,13 +502,17 @@ data: {"coin":"PURR/USDC","markPx":"0.075208","oraclePx":null,"funding":null,"op
 
 Returns an estimated volume profile as JSON or CSV. See [Volume profile](#volume-profile) for parameters. The corresponding browser page is `GET /volume-profile`.
 
+### `GET /api/account`
+
+Returns a read-only account chart as JSON, or account fills as CSV. See [Public account chart](#public-account-chart) for parameters. The corresponding browser page is `GET /account`.
+
 ### Errors
 
 | Status | When |
 | --- | --- |
 | 400 | Unknown coin, unsupported interval or invalid query parameter |
 | 404 | Unknown path |
-| 501 | Custom REST client does not implement `getRecentTrades()` |
+| 501 | Custom REST client does not implement the requested history, trade or account methods |
 | 502 | Hyperliquid REST request failed |
 
 ## Deployment
@@ -486,7 +540,7 @@ npm run smoke
 
 ## Security
 
-This application is strictly read-only and connects to public Hyperliquid market-data endpoints without any credentials.
+This application is strictly read-only and connects to public Hyperliquid market-data and account endpoints without any credentials.
 
 If you fork or extend this project to submit signed orders:
 

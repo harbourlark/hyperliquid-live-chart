@@ -240,6 +240,7 @@
       <div class="exports">
         <a id="compare-link" href="/compare" style="color:#79b8ff;align-self:center">Compare markets</a>
         <a id="volume-profile-link" href="/volume-profile" style="color:#79b8ff;align-self:center">Volume profile</a>
+        <a id="account-link" href="/account" style="color:#79b8ff;align-self:center">Account chart</a>
         <button id="export-candles" type="button" disabled>Candles CSV</button>
         <button id="export-trades" type="button" disabled>Trades CSV</button>
       </div>
@@ -891,6 +892,9 @@
       });
       document.getElementById('volume-profile-link').addEventListener('click', (event) => {
         event.currentTarget.href = '/volume-profile?' + new URLSearchParams({ coin: currentCoin, interval: currentInterval });
+      });
+      document.getElementById('account-link').addEventListener('click', (event) => {
+        event.currentTarget.href = '/account?' + new URLSearchParams({ coin: currentCoin, interval: currentInterval });
       });
       loadMarket(currentCoin, currentInterval);
     </script>

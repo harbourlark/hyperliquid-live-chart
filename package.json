@@ -31,6 +31,10 @@
       "types": "./dist/volume-profile.d.ts",
       "import": "./dist/volume-profile.js"
     },
+    "./account": {
+      "types": "./dist/account.d.ts",
+      "import": "./dist/account.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
