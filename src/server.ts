@@ -11,6 +11,7 @@ import {
   type AccountChartClient,
 } from './account.js';
 import { computeVolumeProfile, volumeProfileToCsv, type VolumeProfile } from './volume-profile.js';
+import { fetchVwap, parseVwapOptions, planVwap, vwapToCsv, VwapInputError, type VwapOptions, type VwapReport } from './vwap.js';
 import { buildMarketHeatmap, marketHeatmapToCsv, MarketHeatmapError, validateHeatmapOptions, type HeatmapSort } from './heatmap.js';
 import { compareMarkets, comparisonToCsv, ComparisonError, type ComparisonMarket } from './compare.js';
 import { realpathSync } from 'node:fs';
@@ -335,6 +336,7 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
   type ProfileCandles = { candles: Candle[]; startTime: number; endTime: number };
   const profileCache = new Map<string, { expires: number; value: Promise<ProfileCandles> }>();
 
+  const vwapCache = new Map<string, { expires: number; value: Promise<VwapReport> }>();
   const accountCache = new Map<string, { expires: number; value: Promise<AccountChart> }>();
   const heatmapCache = new Map<string, { expires: number; value: Promise<{ data: PerpMetaAndAssetContexts; fetchedAt: string }> }>();
 
@@ -594,6 +596,66 @@ export async function createLiveChartServer(options: CreateServerOptions = {}): 
           return;
         }
         sendJson(res, 200, { ...data, requestedCoin: requested, testnet });
+        return;
+      }
+
+      if (reqUrl.pathname === '/vwap') {
+        const body = await fs.readFile(path.resolve(__dirname, '../public/vwap.html'), 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(body);
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/vwap') {
+        const q = reqUrl.searchParams;
+        const allowed = new Set(['symbols', 'modes', 'interval', 'periods', 'anchor', 'window', 'count', 'bands', 'source', 'end', 'format']);
+        for (const key of q.keys()) {
+          if (!allowed.has(key)) throw new InvalidQueryError('Unknown VWAP parameter: ' + key);
+          if (q.getAll(key).length > 1) throw new InvalidQueryError('Duplicate VWAP parameter: ' + key);
+        }
+        const format = parseFormat(q.get('format'));
+        let vwapOptions: VwapOptions;
+        let vwapKey: string;
+        try {
+          vwapOptions = parseVwapOptions(name => q.has(name) ? q.get(name)! : undefined);
+          const plan = planVwap(vwapOptions);
+          vwapKey = JSON.stringify([plan.options, plan.start, plan.end]);
+        } catch (error) {
+          if (error instanceof VwapInputError) throw new InvalidQueryError(error.message);
+          throw error;
+        }
+        for (const [key, entry] of vwapCache) {
+          if (entry.expires <= Date.now()) vwapCache.delete(key);
+        }
+        let entry = vwapCache.get(vwapKey);
+        if (!entry) {
+          const value = fetchVwap(
+            restClient,
+            async symbol => (await resolveCoin(restClient, normaliseCoin(symbol))).coin,
+            vwapOptions,
+          );
+          entry = { expires: Date.now() + 15_000, value };
+          vwapCache.set(vwapKey, entry);
+          while (vwapCache.size > 30) {
+            const first = vwapCache.keys().next().value;
+            if (first === undefined) break;
+            vwapCache.delete(first);
+          }
+          const created = entry;
+          void value.then(report => {
+            if (report.markets.some(m => m.status === 'error') && vwapCache.get(vwapKey) === created) {
+              vwapCache.delete(vwapKey);
+            }
+          }, () => {
+            if (vwapCache.get(vwapKey) === created) vwapCache.delete(vwapKey);
+          });
+        }
+        const report = await entry.value;
+        if (format === 'csv') {
+          sendCsv(res, vwapOptions.symbols.join('_'), 'vwap', vwapToCsv(report));
+          return;
+        }
+        sendJson(res, report.markets.every(m => m.status === 'error') ? 502 : 200, { ...report, testnet });
         return;
       }
 

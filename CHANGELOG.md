@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added VWAP charts at `/vwap`, `/api/vwap` with JSON and CSV output, and the `hyperliquid-live-chart/vwap` library entry point. Displays daily, weekly, monthly, anchored and rolling VWAP with bands and crossovers for up to five markets.
+
 - Added a perpetual market heatmap at `/heatmap`, `/api/heatmap` with JSON and CSV output, and the `hyperliquid-live-chart/heatmap` library entry point. Supports the default DEX and HIP-3 DEXs.
 
 - Added a read-only public account chart at `/account`, `/api/account` with JSON and CSV output, and the `hyperliquid-live-chart/account` library entry point. Shows fills, positions, spot balances, open orders and funding for perpetual, HIP-3 and spot markets.

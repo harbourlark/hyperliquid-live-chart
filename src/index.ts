@@ -95,3 +95,5 @@ export {
   HEATMAP_SORTS, MarketHeatmapError, buildMarketHeatmap, loadMarketHeatmap, marketHeatmapToCsv, validateHeatmapOptions,
   type HeatmapClient, type HeatmapMarket, type HeatmapOptions, type HeatmapSort, type MarketHeatmap,
 } from './heatmap.js';
+
+export * from './vwap.js';

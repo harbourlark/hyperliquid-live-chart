@@ -281,6 +281,33 @@ console.log(marketHeatmapToCsv(heatmap));
 
 Data comes from [`@siebly/hyperliquid-api`](https://docs.siebly.com/hyperliquid/). See [siebly.io](https://siebly.io) and [siebly.com](https://siebly.com) for other exchange SDKs.
 
+## VWAP charts
+
+Open [Hyperliquid VWAP charts](http://127.0.0.1:3080/vwap) or select **VWAP charts** on the main chart. The page overlays daily, weekly, monthly, anchored and rolling VWAP for up to five perpetual, Spot or HIP-3 markets. Each market has its own chart with candlesticks, volume, standard deviation bands and crossover markers. Move the pointer over a chart to read the values for a candle.
+
+Choose the calculations and interval, then select **Apply**. Anchored VWAP starts at the UTC time in **Anchor**. The optional end time is exclusive. The page stores its settings in the URL and refreshes every minute unless auto-refresh is disabled. **Download CSV** exports every calculated candle.
+
+```sh
+curl 'http://127.0.0.1:3080/api/vwap?symbols=BTC,ETH&modes=daily,weekly&interval=1h'
+curl -o vwap.csv 'http://127.0.0.1:3080/api/vwap?symbols=BTC&modes=anchored&anchor=2026-12-01&interval=4h&format=csv'
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `symbols` | `BTC` | One to five comma-separated markets |
+| `modes` | `daily` | Comma-separated `daily`, `weekly`, `monthly`, `anchored` and `rolling`, or `all` |
+| `interval` | Automatic | `1m`, `5m`, `15m`, `30m`, `1h`, `4h` or `1d` |
+| `periods` | `3`, or `1` for monthly | Number of daily, weekly or monthly periods, from 1 to 12 |
+| `anchor` | None | UTC start for anchored VWAP, aligned to the candle interval |
+| `window` | `20` | Number of candles for rolling VWAP |
+| `count` | `100` | Number of rolling VWAP candles returned |
+| `bands` | `1,2` | Up to four standard deviation multipliers |
+| `source` | `typical` | `typical`, `close` or `ohlc4` |
+| `end` | Current time | Exclusive UTC end time |
+| `format` | `json` | `json` or `csv` |
+
+Calculations use closed candles. Missing candles make the affected values `partial`. Responses are cached for 15 seconds. The same parameters can be used on `/vwap`. See `examples/vwap.mjs` for programmatic use with `hyperliquid-live-chart/vwap`.
+
 ## Coin names
 
 Every `coin` value is cleaned and then resolved to the canonical Hyperliquid name with the SDK `nameToCoin()`. Responses include the canonical `coin`, the cleaned `requestedCoin`, and the market `kind` (`perp`, `spot`, `hip3` or `outcome`).
@@ -535,6 +562,10 @@ Returns an estimated volume profile as JSON or CSV. See [Volume profile](#volume
 ### `GET /api/account`
 
 Returns a read-only account chart as JSON, or account fills as CSV. See [Public account chart](#public-account-chart) for parameters. The corresponding browser page is `GET /account`.
+
+### `GET /api/vwap`
+
+Returns VWAP series as JSON or `format=csv` as CSV. See [VWAP charts](#vwap-charts) for parameters. The corresponding browser page is `GET /vwap`.
 
 ### Errors
 

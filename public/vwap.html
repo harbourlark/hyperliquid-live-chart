@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hyperliquid VWAP charts</title>
+<style>
+:root { color-scheme:dark; font-family:system-ui,sans-serif; background:#10151c; color:#e7edf4; }
+body { margin:0 auto; max-width:1400px; padding:20px; }
+header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+h1 { font-size:24px; margin:0; } h2 { font-size:19px; margin:0 0 8px; } h3 { font-size:15px; margin:12px 0 4px; }
+a { color:#8bc1ff; }
+form { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin:20px 0 12px; }
+label { display:grid; gap:4px; font-size:13px; color:#c4ced9; }
+input,select,button { background:#1b2531; color:#e7edf4; border:1px solid #435163; border-radius:4px; padding:7px; font:inherit; }
+button { cursor:pointer; } button:disabled { opacity:.6; cursor:wait; }
+input[type=number] { width:90px; }
+fieldset { border:1px solid #435163; border-radius:4px; margin:0; padding:4px 10px 8px; display:flex; gap:10px; flex-wrap:wrap; }
+legend { font-size:12px; color:#c4ced9; }
+.mode { display:flex; align-items:center; gap:4px; }
+section { background:#151d27; border:1px solid #2c3949; border-radius:6px; padding:16px; margin:18px 0; }
+.section-head { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; }
+svg { width:100%; height:auto; display:block; background:#10151c; }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
+th,td { padding:7px 9px; border-bottom:1px solid #2c3949; text-align:right; white-space:nowrap; }
+th:first-child,td:first-child { text-align:left; }
+#status,#readout,.legend { color:#c4ced9; font-size:13px; }
+#readout { min-height:20px; }
+.warning { color:#ffcc80; font-size:13px; }
+.legend { display:flex; gap:16px; flex-wrap:wrap; }
+.dot { display:inline-block; width:12px; height:3px; margin-right:5px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<header><h1>Hyperliquid VWAP charts</h1><nav><a id="main-chart" href="/">Open chart</a></nav></header>
+<form id="controls">
+<label>Markets<input id="symbols" value="BTC,ETH" required maxlength="320" style="width:180px"></label>
+<fieldset><legend>VWAP</legend>
+<label class="mode"><input type="checkbox" name="mode" value="daily" checked>Daily</label>
+<label class="mode"><input type="checkbox" name="mode" value="weekly" checked>Weekly</label>
+<label class="mode"><input type="checkbox" name="mode" value="monthly">Monthly</label>
+<label class="mode"><input type="checkbox" name="mode" value="anchored">Anchored</label>
+<label class="mode"><input type="checkbox" name="mode" value="rolling">Rolling</label>
+</fieldset>
+<label>Interval<select id="interval"><option value="">Automatic</option><option>1m</option><option>5m</option><option>15m</option><option>30m</option><option>1h</option><option>4h</option><option>1d</option></select></label>
+<label>Periods<input id="periods" type="number" min="1" max="12" placeholder="Default"></label>
+<label>Anchor (UTC)<input id="anchor" type="datetime-local" step="60"></label>
+<label>Rolling window<input id="window" type="number" min="1" max="500" value="20"></label>
+<label>Price<select id="source"><option value="typical">Typical price</option><option value="close">Close</option><option value="ohlc4">OHLC average</option></select></label>
+<label>Band<select id="bands"><option value="1">1 standard deviation</option><option value="1,2" selected>1 and 2</option><option value="1,2,3">1, 2 and 3</option></select></label>
+<label>End (UTC, optional)<input id="end" type="datetime-local" step="60"></label>
+<button id="apply" type="submit">Apply</button>
+<label><span>Auto-refresh every minute</span><input id="auto" type="checkbox" checked style="width:auto"></label>
+<a id="csv" href="/api/vwap?symbols=BTC,ETH&amp;modes=daily,weekly&amp;format=csv">Download CSV</a>
+</form>
+<p id="status" role="status">Loading VWAP...</p>
+<div id="warnings"></div>
+<p id="readout"></p>
+<div id="legend" class="legend"></div>
+<main id="charts"></main>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const colours = { daily:'#5ba7ff', weekly:'#f2b84b', monthly:'#e879f9', anchored:'#ff8a65', rolling:'#4ade80' };
+  const intervals = { '1m':60000, '5m':300000, '15m':900000, '30m':1800000, '1h':3600000, '4h':14400000, '1d':86400000 };
+  const ns = 'http://www.w3.org/2000/svg';
+  let current = null;
+  let busy = false;
+  let queued = false;
+  let applied = null;
+
+  function el(tag, text, cls) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function svgEl(tag, attrs, text) {
+    const node = document.createElementNS(ns, tag);
+    for (const key of Object.keys(attrs)) node.setAttribute(key, String(attrs[key]));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function fmt(v) {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return '-';
+    return Number(v).toLocaleString('en-GB', { maximumSignificantDigits:7 });
+  }
+  function time(v) { return v.slice(0,16).replace('T',' '); }
+  function selected() {
+    return Array.from(document.querySelectorAll('input[name=mode]:checked')).map(x => x.value);
+  }
+  function name(m) {
+    return m.symbol.startsWith('@') && m.requestedSymbol !== m.symbol ? m.requestedSymbol : m.symbol;
+  }
+  function updateControls() {
+    const modes = selected();
+    const periodic = modes.some(m => ['daily','weekly','monthly'].includes(m));
+    $('periods').disabled = !periodic;
+    $('anchor').disabled = !modes.includes('anchored');
+    $('anchor').required = modes.includes('anchored');
+    $('window').disabled = !modes.includes('rolling');
+  }
+  function params() {
+    const modes = selected();
+    if (!modes.length) throw new Error('Select at least one VWAP calculation.');
+    const q = new URLSearchParams();
+    q.set('symbols', $('symbols').value.split(',').map(s => s.trim()).join(','));
+    q.set('modes', modes.join(','));
+    for (const id of ['interval','periods','window','source','bands']) {
+      if (!$(id).disabled && $(id).value !== '') q.set(id,$(id).value);
+    }
+    for (const id of ['anchor','end']) {
+      if (!$(id).disabled && $(id).value !== '') {
+        const v = $(id).value;
+        q.set(id, v.length === 16 ? v + ':00Z' : v + 'Z');
+      }
+    }
+    return q;
+  }
+  function restore() {
+    const q = new URLSearchParams(location.search);
+    if (q.has('coins') && !q.has('symbols')) q.set('symbols',q.get('coins'));
+    if (q.has('coin') && !q.has('symbols')) q.set('symbols',q.get('coin'));
+    for (const id of ['symbols','interval','periods','window','source','bands']) {
+      if (q.has(id)) $(id).value = q.get(id);
+    }
+    for (const id of ['anchor','end']) {
+      if (q.has(id)) {
+        const v=q.get(id);
+        $(id).value = v.length === 10 ? v + 'T00:00' : v.replace(/Z$/,'');
+      }
+    }
+    if (q.has('modes')) {
+      let modes=q.get('modes').split(',');
+      if (q.get('modes') === 'all') modes=['daily','weekly','monthly','rolling'].concat(q.has('anchor')?['anchored']:[]);
+      document.querySelectorAll('input[name=mode]').forEach(x => { x.checked=modes.includes(x.value); });
+    }
+    updateControls();
+  }
+
+  function draw(market, report) {
+    const available = market.series;
+    const byTime = new Map();
+    for (const s of available) for (const p of s.points) byTime.set(Date.parse(p.time),p);
+    const bars = Array.from(byTime.entries()).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+    if (!bars.length) return el('p','No closed candles were returned for this market.');
+    const step=intervals[report.interval];
+    const start=Date.parse(bars[0].time), end=Date.parse(bars[bars.length-1].time);
+    const width=1200,height=540,left=20,right=1090,top=20,bottom=420,vTop=440,vBottom=505;
+    let lo=Infinity,hi=-Infinity;
+    for (const p of bars) { lo=Math.min(lo,p.low); hi=Math.max(hi,p.high); }
+    for (const s of available) for (const p of s.points) {
+      if (p.vwap !== null) { lo=Math.min(lo,p.vwap); hi=Math.max(hi,p.vwap); }
+      if ($('show-bands').checked) for (const b of p.bands) { lo=Math.min(lo,b.lower); hi=Math.max(hi,b.upper); }
+    }
+    const pad=(hi-lo)*.04 || hi*.001 || 1;
+    lo-=pad; hi+=pad;
+    const x=t=>end===start?(left+right)/2:left+(t-start)/(end-start)*(right-left);
+    const y=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);
+    const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':name(market)+' closing prices and VWAP'});
+    for(let i=0;i<=5;i++){
+      const value=lo+(hi-lo)*i/5;
+      svg.append(svgEl('line',{x1:left,x2:right,y1:y(value),y2:y(value),stroke:'#2c3949'}));
+      svg.append(svgEl('text',{x:right+10,y:y(value)+4,fill:'#c4ced9','font-size':12},fmt(value)));
+      const t=start+Math.round((end-start)*i/5/step)*step;
+      svg.append(svgEl('text',{x:x(t),y:530,fill:'#c4ced9','font-size':12,'text-anchor':i===0?'start':i===5?'end':'middle'},time(new Date(t).toISOString())));
+    }
+    const candleWidth=Math.max(1,Math.min(10,(right-left)/Math.max(1,(end-start)/step+1)*.6));
+    const maxVolume=Math.max(0,...bars.map(p=>p.volume));
+    for(const p of bars){
+      const xx=x(Date.parse(p.time));
+      const colour=p.close>=p.open?'#3f9f7a':'#c45d62';
+      svg.append(svgEl('line',{x1:xx,x2:xx,y1:y(p.high),y2:y(p.low),stroke:colour,'stroke-width':1,opacity:.65}));
+      svg.append(svgEl('rect',{x:xx-candleWidth/2,y:Math.min(y(p.open),y(p.close)),width:candleWidth,height:Math.max(1,Math.abs(y(p.close)-y(p.open))),fill:colour,opacity:.65}));
+      if(maxVolume>0){
+        const h=p.volume/maxVolume*(vBottom-vTop);
+        svg.append(svgEl('rect',{x:xx-candleWidth/2,y:vBottom-h,width:candleWidth,height:h,fill:'#526174'}));
+      }
+    }
+    function path(s,get){
+      let d='',prev=null;
+      for(const p of s.points){
+        const v=get(p),t=Date.parse(p.time);
+        if(v===null){prev=null;continue;}
+        const join=prev && t-Date.parse(prev.time)===step && (s.mode==='rolling'||p.periodStart===prev.periodStart);
+        d+=(join?' L':' M')+x(t).toFixed(2)+','+y(v).toFixed(2);
+        prev=p;
+      }
+      return d;
+    }
+    for(const s of available){
+      const count=Math.max(0,...s.points.map(p=>p.bands.length));
+      if($('show-bands').checked){
+        for(let i=0;i<count;i++){
+          for(const side of ['lower','upper']){
+            svg.append(svgEl('path',{d:path(s,p=>p.bands[i]?p.bands[i][side]:null),fill:'none',stroke:colours[s.mode],'stroke-width':1,'stroke-dasharray':'4 4',opacity:i===0?.65:.35}));
+          }
+        }
+      }
+      svg.append(svgEl('path',{d:path(s,p=>p.vwap),fill:'none',stroke:colours[s.mode],'stroke-width':2}));
+      for(const c of s.crosses){
+        const circle=svgEl('circle',{cx:x(Date.parse(c.time)),cy:y(c.close),r:2.2,fill:colours[s.mode],opacity:.75});
+        circle.append(svgEl('title',{},s.mode+' VWAP crossed '+c.direction+' at '+time(c.time)+' UTC'));
+        svg.append(circle);
+      }
+    }
+    const cursor=svgEl('line',{x1:0,x2:0,y1:top,y2:vBottom,stroke:'#e7edf4','stroke-width':1,visibility:'hidden'});
+    svg.append(cursor);
+    const maps=available.map(s=>({mode:s.mode,points:new Map(s.points.map(p=>[p.time,p]))}));
+    svg.addEventListener('pointermove',event=>{
+      const box=svg.getBoundingClientRect();
+      const px=(event.clientX-box.left)/box.width*width;
+      const target=start+Math.max(0,Math.min(1,(px-left)/(right-left)))*(end-start);
+      let best=bars[0];
+      for(const p of bars){if(Math.abs(Date.parse(p.time)-target)<Math.abs(Date.parse(best.time)-target))best=p;}
+      const xx=x(Date.parse(best.time));
+      cursor.setAttribute('x1',String(xx));cursor.setAttribute('x2',String(xx));cursor.setAttribute('visibility','visible');
+      const parts=[name(market),time(best.time)+' UTC','Close '+fmt(best.close),'Volume '+fmt(best.volume)];
+      for(const m of maps){
+        const p=m.points.get(best.time);
+        if(p)parts.push(m.mode+' '+fmt(p.vwap)+(p.partial?' (partial)':''));
+      }
+      $('readout').textContent=parts.join(' | ');
+    });
+    svg.addEventListener('pointerleave',()=>{cursor.setAttribute('visibility','hidden');});
+    return svg;
+  }
+
+  function table(headers,rows){
+    const wrap=el('div',undefined,'scroll'),t=el('table'),head=el('thead'),body=el('tbody'),tr=el('tr');
+    headers.forEach(h=>tr.append(el('th',h)));head.append(tr);
+    rows.forEach(r=>{const row=el('tr');r.forEach(v=>row.append(el('td',String(v))));body.append(row);});
+    t.append(head,body);wrap.append(t);return wrap;
+  }
+
+  function render(){
+    if(!current)return;
+    const report=current;
+    $('charts').replaceChildren();
+    for(const m of report.markets){
+      const section=el('section'),head=el('div',undefined,'section-head');
+      head.append(el('h2',name(m)));
+      const link=el('a','Open '+name(m)+' chart');
+      link.href='/?coin='+encodeURIComponent(m.symbol)+'&interval='+encodeURIComponent(report.interval);
+      head.append(link);section.append(head);
+      if(m.error){section.append(el('p',m.error,'warning'));$('charts').append(section);continue;}
+      section.append(draw(m,report));
+      section.append(table(['VWAP','Candle (UTC)','Close','Latest VWAP','Distance','Bands','Missing candles'],
+        m.series.map(s=>{
+          const p=s.latest;
+          if(!p)return [s.mode,'-','-','-','-','-',s.missingCandles];
+          return [s.mode,time(p.time),fmt(p.close),fmt(p.vwap),
+            p.distancePercent===null?'-':p.distancePercent.toFixed(2)+'%',
+            p.bands.map(b=>b.multiplier+': '+fmt(b.lower)+' / '+fmt(b.upper)).join('; '),s.missingCandles];
+        })));
+      const rows=[];
+      for(const s of m.series)for(const p of s.periods)rows.push([s.mode,time(p.periodStart),time(p.time),fmt(p.vwap),fmt(p.cumulativeVolume),p.partial?'Partial':'Complete']);
+      if(rows.length){
+        const details=el('details');
+        details.append(el('summary','VWAP by period'),table(['VWAP','Period start (UTC)','Last candle (UTC)','VWAP','Volume','Data'],rows));
+        details.style.marginTop='12px';section.append(details);
+      }
+      const crosses=[];
+      for(const s of m.series)for(const c of s.crosses)crosses.push({...c,mode:s.mode});
+      crosses.sort((a,b)=>b.time.localeCompare(a.time));
+      const details=el('details');
+      details.style.marginTop='8px';
+      details.append(el('summary','Crossovers ('+crosses.length+')'));
+      details.append(table(['VWAP','Candle (UTC)','Direction','Close','VWAP at close'],crosses.slice(0,100).map(c=>[c.mode,time(c.time),c.direction,fmt(c.close),fmt(c.vwap)])));
+      if(crosses.length>100)details.append(el('p','Showing the latest 100 crossovers. Download CSV for every candle.'));
+      section.append(details);
+      $('charts').append(section);
+    }
+    $('legend').replaceChildren();
+    const modes=[];
+    report.markets.forEach(m=>m.series.forEach(s=>{if(!modes.includes(s.mode))modes.push(s.mode);}));
+    modes.forEach(mode=>{
+      const item=el('span'),dot=el('span',undefined,'dot');
+      dot.style.background=colours[mode];item.append(dot,document.createTextNode(mode+' VWAP'));$('legend').append(item);
+    });
+    $('warnings').replaceChildren(...report.warnings.map(w=>el('p',w,'warning')));
+  }
+
+  async function load(refresh = false){
+    if(busy){queued=true;return;}
+    let q;
+    try{q=refresh&&applied?new URLSearchParams(applied):params();}catch(e){$('status').textContent=e.message;return;}
+    busy=true;$('apply').disabled=true;$('status').textContent='Loading VWAP...';
+    try{
+      const response=await fetch('/api/vwap?'+q.toString());
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||('Request failed with status '+response.status));
+      current=data;
+      applied=q.toString();
+      history.replaceState(null,'','/vwap?'+q.toString());
+      $('csv').href='/api/vwap?'+q.toString()+'&format=csv';
+      $('main-chart').href='/?coin='+encodeURIComponent(q.get('symbols').split(',')[0]);
+      render();
+      $('status').textContent=(data.testnet?'Testnet':'Mainnet')+' | '+data.interval+' closed candles | End '+time(data.endTime)+' UTC | Daily, weekly and monthly periods reset at 00:00 UTC';
+    }catch(e){
+      $('status').textContent=e.message+(current?' The previous chart is still displayed.':'');
+    }finally{
+      busy=false;$('apply').disabled=false;
+      if(queued){queued=false;load();}
+    }
+  }
+
+  const toggle=el('label');
+  const checkbox=el('input');checkbox.type='checkbox';checkbox.id='show-bands';checkbox.checked=true;checkbox.style.width='auto';
+  toggle.append(el('span','Show bands'),checkbox);
+  $('controls').insertBefore(toggle,$('apply'));
+  checkbox.addEventListener('change',render);
+  document.querySelectorAll('input[name=mode]').forEach(x=>x.addEventListener('change',updateControls));
+  $('controls').addEventListener('submit',e=>{e.preventDefault();load();});
+  setInterval(()=>{if($('auto').checked&&!document.hidden&&!busy)load(true);},60000);
+  restore();
+  load();
+})();
+</script>
+</body>
+</html>

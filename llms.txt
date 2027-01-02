@@ -33,6 +33,8 @@ Page URL parameters: `coin` (default BTC), `interval` (default 1m) and `indicato
 ## HTTP and SSE API
 
 - `GET /`: chart UI
+- `GET /vwap`: daily, weekly, monthly, anchored and rolling VWAP charts for up to five markets
+- `GET /api/vwap?symbols=BTC,ETH&modes=daily,weekly&interval=1h`: VWAP series, bands and crossovers; `format=csv` downloads CSV
 - `GET /heatmap`: perpetual market heatmap by volume, open interest, price change and funding
 - `GET /api/heatmap?dex=xyz&sort=volume&limit=100&minVolume=0&format=json`: market heatmap data; `format=csv` downloads CSV
 - `GET /compare`: multi-market comparison page
